@@ -215,52 +215,50 @@ export const smtpConfigured = (): boolean => smtpUrl() !== undefined;
 export const smtpFrom = (): string =>
   envString(process.env.SMTP_FROM) ?? `${DEFAULT_FROM_LOCAL_PART}@${new URL(appUrl()).hostname}`;
 
-/** Where better-auth's routes sit: its default base path. Only the provider callback under it is served. */
+/** Where better-auth's routes sit: its default base path. Only the provider routes under it are served (http/sso.ts). */
 export const AUTH_BASE_PATH = '/api/auth';
 
-/** The providers a reader can sign in with besides an email link, by the id better-auth registers each under. */
-export const ProviderId = { Google: 'google', Facebook: 'facebook', Oidc: 'oidc' } as const;
+/** The providers a reader can sign in with through better-auth's genericOAuth, by the id each is registered under. */
+export const ProviderId = { Google: 'google', Facebook: 'facebook' } as const;
 export type ProviderId = (typeof ProviderId)[keyof typeof ProviderId];
-/** The providers whose client is a pair of variables: a client id and its secret. */
-type ClientProviderId = typeof ProviderId.Google | typeof ProviderId.Facebook;
 
 /** Google or Facebook: a provider this instance has an OAuth client with. */
-export interface ClientProviderConfig {
-  id: ClientProviderId;
+export interface ProviderConfig {
+  id: ProviderId;
   /** What the login page's button calls it: "Continue with Google". */
   name: string;
   clientId: string;
   clientSecret: string;
 }
 
-/** How a confidential OIDC client sends its secret to the token endpoint. The provider must expect the same. */
+/** How the environment's OIDC client sends its secret to the token endpoint. The provider must expect the same. */
 export type OidcClientAuth = 'client_secret_basic' | 'client_secret_post';
 /** The `OIDC_CLIENT_AUTH` values a provider can expect. */
 export const OIDC_CLIENT_AUTH_METHODS: readonly OidcClientAuth[] = ['client_secret_basic', 'client_secret_post'];
 
-/** An OpenID Connect provider to sign in with, from the environment or a pairing (sso/settings.ts). */
-export interface OidcConfig {
+/**
+ * The id the environment's OIDC provider is kept under, and so the last part of its callback path. Paired providers
+ * get ids of their own, made from their names, and never this one.
+ */
+export const OIDC_PROVIDER_ID = 'oidc';
+/** Where `@better-auth/sso` serves an OIDC provider's callback, under `serverUrl()`. */
+export const SSO_CALLBACK_PATH = `${AUTH_BASE_PATH}/sso/callback`;
+
+/** The OpenID Connect provider set in the environment: the pairing plugin's `pinned`. */
+export interface EnvOidcProvider {
   /** The issuer URL, no trailing slash. Its discovery document is `/.well-known/openid-configuration` under it. */
   issuer: string;
   clientId: string;
-  /** Unset for a public client, which proves itself with PKCE alone. */
-  clientSecret: string | undefined;
+  /** Required: `@better-auth/sso` has no public-client sign-in. Preflight refuses an issuer without one. */
+  clientSecret: string;
   clientAuth: OidcClientAuth;
   /** What the login page's button calls the provider. */
   name: string;
 }
 
-/** The OIDC provider, as one of the providers sign-in offers. */
-export interface OidcProviderConfig extends OidcConfig {
-  id: typeof ProviderId.Oidc;
-}
-
-/** A provider sign-in offers. */
-export type ProviderConfig = ClientProviderConfig | OidcProviderConfig;
-
 /** What a provider is called, and the variables its client is read from. */
 interface ProviderVariables {
-  id: ClientProviderId;
+  id: ProviderId;
   name: string;
   clientId: string;
   clientSecret: string;
@@ -287,12 +285,12 @@ function providerClient(variables: ProviderVariables): { clientId?: string; clie
 
 /**
  * The providers set in the environment by a client id and secret: Google and Facebook. A provider is on when both its
- * client id and its secret are set. The OIDC provider is not among them: it may be paired, so it is read from the
- * database too (sso/settings.ts).
+ * client id and its secret are set. The OIDC providers are not among them: they are `@better-auth/sso` rows, the
+ * environment's one (`envOidcProvider`) and any paired.
  *
  * @returns Each provider with a whole client, in the order the login page lists them.
  */
-export function providerConfigs(): ClientProviderConfig[] {
+export function providerConfigs(): ProviderConfig[] {
   return PROVIDER_VARIABLES.flatMap((variables) => {
     const { clientId, clientSecret } = providerClient(variables);
     const isOff = clientId === undefined || clientSecret === undefined;
@@ -319,13 +317,23 @@ export function halfSetProviders(): string[] {
 }
 
 /**
- * Names the redirect URI to register with a provider.
+ * Names the redirect URI to register with Google or Facebook.
  *
  * @param id - The provider.
  * @returns better-auth's callback for it, under `serverUrl()`.
  */
 export function providerRedirectUri(id: ProviderId): string {
   return `${serverUrl()}${AUTH_BASE_PATH}/callback/${id}`;
+}
+
+/**
+ * Names the redirect URI an OIDC provider sends the browser back to: the one it must have registered.
+ *
+ * @param [providerId] - The provider. The environment's by default, whose URI the operator registers by hand.
+ * @returns `@better-auth/sso`'s callback for the provider, under `serverUrl()`.
+ */
+export function oidcRedirectUri(providerId: string = OIDC_PROVIDER_ID): string {
+  return `${serverUrl()}${SSO_CALLBACK_PATH}/${encodeURIComponent(providerId)}`;
 }
 
 /** A trailing slash, which an issuer is compared and stored without. */
@@ -343,11 +351,12 @@ export function normalizeIssuer(issuer: string): string {
 
 /**
  * Reads the OIDC provider set in the environment. Preflight refuses one of `OIDC_ISSUER` and `OIDC_CLIENT_ID` without
- * the other, an issuer that is not a URL, and an `OIDC_CLIENT_AUTH` it does not know (`oidcConfigProblems`).
+ * the other, an issuer without `OIDC_CLIENT_SECRET`, an issuer that is not a URL, and an `OIDC_CLIENT_AUTH` it does not
+ * know (`oidcConfigProblems`).
  *
  * @returns The provider when `OIDC_ISSUER` and `OIDC_CLIENT_ID` are both set, otherwise null.
  */
-export function oidcConfig(): OidcConfig | null {
+export function envOidcProvider(): EnvOidcProvider | null {
   const issuer = envString(process.env.OIDC_ISSUER?.trim());
   const clientId = envString(process.env.OIDC_CLIENT_ID?.trim());
   if (issuer === undefined || clientId === undefined) {
@@ -357,7 +366,7 @@ export function oidcConfig(): OidcConfig | null {
   return {
     issuer: normalizeIssuer(issuer),
     clientId,
-    clientSecret: envString(process.env.OIDC_CLIENT_SECRET?.trim()),
+    clientSecret: envString(process.env.OIDC_CLIENT_SECRET?.trim()) ?? '',
     clientAuth: clientAuth ?? AUTH_DEFAULTS.oidcClientAuth,
     name: envString(process.env.OIDC_NAME?.trim()) ?? AUTH_DEFAULTS.oidcName,
   };
@@ -377,9 +386,9 @@ export function isPublicHttp(url: string): boolean {
 /**
  * Says what is wrong with the OIDC provider set in the environment, for preflight to refuse.
  *
- * @returns One sentence per problem: an issuer without a client id or the reverse, an issuer that is not a URL, in
- *   production an `http:` issuer on a public host (`isPublicHttp`), an `OIDC_CLIENT_AUTH` that is not one of
- *   `OIDC_CLIENT_AUTH_METHODS`.
+ * @returns One sentence per problem: an issuer without a client id or the reverse, an issuer without a client secret,
+ *   an issuer that is not a URL, in production an `http:` issuer on a public host (`isPublicHttp`), an
+ *   `OIDC_CLIENT_AUTH` that is not one of `OIDC_CLIENT_AUTH_METHODS`.
  */
 export function oidcConfigProblems(): string[] {
   const issuer = envString(process.env.OIDC_ISSUER?.trim());
@@ -390,6 +399,13 @@ export function oidcConfigProblems(): string[] {
   if (isHalfSet) {
     const [set, missing] = issuer === undefined ? ['OIDC_CLIENT_ID', 'OIDC_ISSUER'] : ['OIDC_ISSUER', 'OIDC_CLIENT_ID'];
     problems.push(`${set} is set but ${missing} is not. Set both to sign in with an OIDC provider, or neither.`);
+  }
+  // @better-auth/sso signs in only as a confidential client, so a public client (PKCE alone) cannot sign anyone in.
+  const hasSecret = envString(process.env.OIDC_CLIENT_SECRET?.trim()) !== undefined;
+  if (issuer !== undefined && hasSecret === false) {
+    problems.push(
+      'OIDC_ISSUER needs OIDC_CLIENT_SECRET: sign-in through an OIDC provider needs a client secret, and public clients are no longer supported. Register Ravocal at the provider as a confidential client and set its secret.',
+    );
   }
   const isBadIssuer = issuer !== undefined && /^https?:$/.test(URL.parse(issuer)?.protocol ?? '') === false;
   if (isBadIssuer) {

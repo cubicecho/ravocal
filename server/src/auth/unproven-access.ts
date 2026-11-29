@@ -10,6 +10,10 @@ import type { BetterAuthOptions } from 'better-auth';
 //
 // better-auth's magic link already does this itself (revokeUnprovenAccountAccess) before it confirms the address;
 // a provider sign-in does not, so these hooks cover both, wherever better-auth confirms an address.
+//
+// An OIDC sign-in (@better-auth/sso) runs in a transaction, and better-auth holds every `after` hook until it commits,
+// so by the time the proof's `after` runs the request has opened its own session. That session is the proof's, and is
+// kept: `session.create.before`, which runs at once, notes it.
 
 /** better-auth's request context, as its database hooks are handed it. */
 type HookContext = object | null;
@@ -18,6 +22,8 @@ type HookContext = object | null;
 const touched = new WeakMap<object, Set<string>>();
 /** The requests that are confirming an address. */
 const proving = new WeakSet<object>();
+/** The sessions a request confirming an address opened for itself, by its request context: their tokens. */
+const opened = new WeakMap<object, Set<string>>();
 
 /**
  * Notes a provider account a request signed in with or linked, so proving the address in the same request keeps it.
@@ -36,6 +42,18 @@ function remember(context: HookContext, accountId: string): void {
 
 /** The database hooks that end an account's unproven ways in when its address is first proven. */
 export const revokeUnprovenAccess: NonNullable<BetterAuthOptions['databaseHooks']> = {
+  session: {
+    create: {
+      before: async (session, context) => {
+        if (context === null || proving.has(context) === false) {
+          return;
+        }
+        const tokens = opened.get(context) ?? new Set<string>();
+        tokens.add(session.token);
+        opened.set(context, tokens);
+      },
+    },
+  },
   account: {
     create: {
       after: async (account, context) => {
@@ -56,19 +74,23 @@ export const revokeUnprovenAccess: NonNullable<BetterAuthOptions['databaseHooks'
           proving.add(context);
         }
       },
-      // Runs before the request opens its own session, so every session there is now predates the proof.
+      // Every session but the ones this request opened predates the proof.
       after: async (user, context) => {
         if (context === null || proving.has(context) === false) {
           return;
         }
         proving.delete(context);
         const kept = touched.get(context) ?? new Set<string>();
+        const own = opened.get(context) ?? new Set<string>();
         const { internalAdapter } = context.context;
         const unproven = (await internalAdapter.findAccounts(user.id)).filter(
           (account) => kept.has(account.id) === false,
         );
         await Promise.all(unproven.map((account) => internalAdapter.deleteAccount(account.id)));
-        await internalAdapter.deleteUserSessions(user.id);
+        const earlier = (await internalAdapter.listSessions(user.id)).filter(
+          (session) => own.has(session.token) === false,
+        );
+        await Promise.all(earlier.map((session) => internalAdapter.deleteSession(session.token)));
       },
     },
   },

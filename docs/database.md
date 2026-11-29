@@ -61,7 +61,7 @@ better-auth reads and writes these through its Drizzle adapter (`server/src/auth
 
 ### `oidc_settings`
 
-The OIDC provider this instance paired with (`server/src/sso/pairing.ts`): one row or none (`CHECK (id = 'oidc')`), written only by the server and never in the GraphQL schema (`SERVER_TABLES`), since it holds credentials. `OIDC_ISSUER` in the environment wins over it.
+Where a pairing was kept before the providers moved to `sso_providers`: one row or none (`CHECK (id = 'oidc')`), never in the GraphQL schema (`SERVER_TABLES`), since it holds credentials. Only the boot move (`server/src/sso/migrate.ts`) reads it: it moves the pairing to `sso_providers` and empties it. Kept for one release, so an instance that skips this one still moves; a later migration drops it.
 
 | Column                    | Type                                        | Notes                                                        |
 | ------------------------- | ------------------------------------------- | ------------------------------------------------------------ |
@@ -76,6 +76,26 @@ The OIDC provider this instance paired with (`server/src/sso/pairing.ts`): one r
 | updated_at                | timestamptz NOT NULL                        | auto                                                         |
 
 The setup URL's initial access token is never stored.
+
+### `sso_providers`
+
+The instance's OIDC providers: `@better-auth/sso`'s `ssoProvider` model with the columns `@cubicecho/better-auth-oidc-pairing` adds. Written only by the pairing plugin (the environment's provider at every boot, under `provider_id` `oidc`, and each pairing) and by the boot move, with no owner. Never in the GraphQL schema (`SERVER_TABLES`): `oidc_config` holds the client secret and `registration_access_token` a credential. Google and Facebook are not here.
+
+| Column                    | Type            | Notes                                                                     |
+| ------------------------- | --------------- | ------------------------------------------------------------------------- |
+| id                        | uuid PK         | random                                                                    |
+| issuer                    | text NOT NULL   | the provider's issuer                                                     |
+| oidc_config               | text            | JSON in the shape sso reads: endpoints, client id and secret, auth method |
+| saml_config               | text            | unused                                                                    |
+| user_id                   | uuid FK → users | always null here (cascade), `idx_sso_providers_user_id`                   |
+| provider_id               | text NOT NULL   | the id in its routes, unique (`uq_sso_providers_provider_id`)             |
+| organization_id           | text            | unused                                                                    |
+| domain                    | text NOT NULL   | the issuer's host                                                         |
+| domain_verified           | boolean         | unused, so no provider is trusted for a domain                            |
+| name                      | text            | the login button's label                                                  |
+| source                    | text            | `env` or `paired`                                                         |
+| registration_access_token | text            | RFC 7592: deletes the client at the provider on unpairing                 |
+| registration_client_uri   | text            | where that `DELETE` goes                                                  |
 
 ### `groups`
 

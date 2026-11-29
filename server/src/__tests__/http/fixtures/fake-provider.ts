@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import type { Server } from 'node:http';
 import express from 'express';
 import type { ProviderEndpoints } from '../../../auth/providers.ts';
-import { type ClientProviderConfig, ProviderId } from '../../../core/config.ts';
+import { type ProviderConfig, ProviderId } from '../../../core/config.ts';
 import { portOf } from '../../helpers.ts';
 import { mountOidcIssuer, type OidcClient, type OidcProfile } from './oidc-issuer.ts';
 
@@ -24,7 +24,7 @@ export interface FacebookProfile {
 }
 
 /** The clients the app is given, one per provider. */
-export const FAKE_PROVIDERS: readonly ClientProviderConfig[] = [
+export const FAKE_PROVIDERS: readonly ProviderConfig[] = [
   { id: ProviderId.Google, name: 'Google', clientId: 'ravocal-google', clientSecret: 'google-secret' },
   { id: ProviderId.Facebook, name: 'Facebook', clientId: 'ravocal-facebook', clientSecret: 'facebook-secret' },
 ];

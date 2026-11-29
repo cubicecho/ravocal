@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEV_SECRET,
   describeWeakSecret,
+  envOidcProvider,
   halfSetProviders,
-  oidcConfig,
   oidcConfigProblems,
   PLACEHOLDER_SECRET,
   ProviderId,
@@ -107,23 +107,30 @@ describe('providerConfigs', () => {
   });
 });
 
-describe('oidcConfig', () => {
+describe('envOidcProvider', () => {
   it('is null, and preflight finds nothing wrong, with neither OIDC_ISSUER nor OIDC_CLIENT_ID', () => {
-    expect(oidcConfig()).toBeNull();
+    expect(envOidcProvider()).toBeNull();
     expect(oidcConfigProblems()).toEqual([]);
   });
 
-  it('reads a public client with the defaults, the issuer without its trailing slash', () => {
+  it('reads a client with the defaults, the issuer without its trailing slash', () => {
     vi.stubEnv('OIDC_ISSUER', 'https://id.example.com/oidc/');
     vi.stubEnv('OIDC_CLIENT_ID', ' ravocal ');
-    expect(oidcConfig()).toEqual({
+    vi.stubEnv('OIDC_CLIENT_SECRET', ' shh ');
+    expect(envOidcProvider()).toEqual({
       issuer: 'https://id.example.com/oidc',
       clientId: 'ravocal',
-      clientSecret: undefined,
+      clientSecret: 'shh',
       clientAuth: AUTH_DEFAULTS.oidcClientAuth,
       name: AUTH_DEFAULTS.oidcName,
     });
     expect(oidcConfigProblems()).toEqual([]);
+  });
+
+  it('has preflight refuse an issuer without a client secret: there are no public clients', () => {
+    vi.stubEnv('OIDC_ISSUER', 'https://id.example.com/oidc');
+    vi.stubEnv('OIDC_CLIENT_ID', 'ravocal');
+    expect(oidcConfigProblems()).toEqual([expect.stringContaining('OIDC_ISSUER needs OIDC_CLIENT_SECRET')]);
   });
 
   it('reads a confidential client, how it sends its secret, and its name', () => {
@@ -132,21 +139,27 @@ describe('oidcConfig', () => {
     vi.stubEnv('OIDC_CLIENT_SECRET', 'shh');
     vi.stubEnv('OIDC_CLIENT_AUTH', 'client_secret_post');
     vi.stubEnv('OIDC_NAME', 'Corp SSO');
-    expect(oidcConfig()).toMatchObject({ clientSecret: 'shh', clientAuth: 'client_secret_post', name: 'Corp SSO' });
+    expect(envOidcProvider()).toMatchObject({
+      clientSecret: 'shh',
+      clientAuth: 'client_secret_post',
+      name: 'Corp SSO',
+    });
   });
 
   it.each([
     ['OIDC_ISSUER', 'https://id.example.com/oidc', 'OIDC_CLIENT_ID'],
     ['OIDC_CLIENT_ID', 'ravocal', 'OIDC_ISSUER'],
   ])('is off, and preflight names what is missing, when only %s is set', (set, value, missing) => {
+    vi.stubEnv('OIDC_CLIENT_SECRET', 'shh');
     vi.stubEnv(set, value);
-    expect(oidcConfig()).toBeNull();
+    expect(envOidcProvider()).toBeNull();
     expect(oidcConfigProblems()).toEqual([expect.stringContaining(`${set} is set but ${missing} is not`)]);
   });
 
   it.each(['id.example.com', 'ftp://id.example.com/oidc'])('has preflight refuse the issuer %s', (issuer) => {
     vi.stubEnv('OIDC_ISSUER', issuer);
     vi.stubEnv('OIDC_CLIENT_ID', 'ravocal');
+    vi.stubEnv('OIDC_CLIENT_SECRET', 'shh');
     expect(oidcConfigProblems()).toEqual([expect.stringContaining('is not an http(s) URL')]);
   });
 
@@ -154,6 +167,7 @@ describe('oidcConfig', () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('OIDC_ISSUER', 'http://id.example.com/oidc');
     vi.stubEnv('OIDC_CLIENT_ID', 'ravocal');
+    vi.stubEnv('OIDC_CLIENT_SECRET', 'shh');
     expect(oidcConfigProblems()).toEqual([expect.stringContaining("Set it to the provider's https:// address")]);
   });
 
@@ -166,12 +180,14 @@ describe('oidcConfig', () => {
     vi.stubEnv('NODE_ENV', nodeEnv);
     vi.stubEnv('OIDC_ISSUER', issuer);
     vi.stubEnv('OIDC_CLIENT_ID', 'ravocal');
+    vi.stubEnv('OIDC_CLIENT_SECRET', 'shh');
     expect(oidcConfigProblems()).toEqual([]);
   });
 
   it('has preflight refuse a client auth it does not know', () => {
     vi.stubEnv('OIDC_ISSUER', 'https://id.example.com/oidc');
     vi.stubEnv('OIDC_CLIENT_ID', 'ravocal');
+    vi.stubEnv('OIDC_CLIENT_SECRET', 'shh');
     vi.stubEnv('OIDC_CLIENT_AUTH', 'private_key_jwt');
     expect(oidcConfigProblems()).toEqual([
       expect.stringContaining('OIDC_CLIENT_AUTH (private_key_jwt) must be one of'),

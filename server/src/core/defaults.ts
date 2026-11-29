@@ -85,12 +85,22 @@ export interface AuthSettings {
    * travels in a URL.
    */
   oneTimeTokenTtlMinutes: number;
-  /** What the login page's button calls an OIDC provider that gives no name of its own. `OIDC_NAME` overrides it. */
+  /**
+   * What the login page's button calls an OIDC provider: the environment's when `OIDC_NAME` is unset, and a paired one
+   * whose setup URL names none.
+   */
   oidcName: string;
-  /** How a confidential OIDC client sends its secret when `OIDC_CLIENT_AUTH` is unset. */
+  /** How the environment's OIDC client sends its secret when `OIDC_CLIENT_AUTH` is unset. */
   oidcClientAuth: 'client_secret_basic' | 'client_secret_post';
   /** How long pairing waits on each call to the provider (discovery, registration, deletion). */
   oidcPairingTimeoutMs: number;
+  /** How many OIDC providers may be paired at once, beside the environment's. */
+  oidcMaxProviders: number;
+  /**
+   * How long after the server starts a provider may be paired from the login page while the instance has no
+   * accounts. Past it, a restart opens it again; the admin may pair from Settings at any time.
+   */
+  ssoSetupWindowMinutes: number;
   /**
    * How long a provider's sign-in waits on a profile endpoint Ravocal calls itself (Facebook's Graph `/me`). Past it,
    * the reader counts as having no profile and is sent back to the login page.
@@ -107,6 +117,8 @@ export const AUTH_DEFAULTS: Readonly<AuthSettings> = Object.freeze({
   oidcName: 'SSO',
   oidcClientAuth: 'client_secret_basic',
   oidcPairingTimeoutMs: 10_000,
+  oidcMaxProviders: 5,
+  ssoSetupWindowMinutes: 15,
   providerTimeoutMs: 10_000,
 });
 

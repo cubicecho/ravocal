@@ -1,8 +1,7 @@
 import type { DB } from '@cubicecho/ravocal-db';
 import type { Request, Response } from 'express';
 import { createYoga } from 'graphql-yoga';
-import type { AuthHost } from '../auth/auth-host.ts';
-import { sessionUserId } from '../auth/better-auth.ts';
+import { type Auth, sessionUserId } from '../auth/better-auth.ts';
 import { type Mailer, sendMail } from '../auth/email.ts';
 import type { RateLimiter } from '../auth/rate-limit.ts';
 import { isProduction } from '../core/config.ts';
@@ -23,8 +22,8 @@ interface ServerContext {
 /** What every request's context is built from. */
 export interface ContextDeps {
   db: DB;
-  /** Where each request's auth instance comes from. It reads the session and serves the auth operations. */
-  authHost: AuthHost;
+  /** The auth instance. It reads the session and serves the auth operations. */
+  auth: Auth;
   /** Sign-in throttle the auth operations call. */
   limiter: RateLimiter;
   /**
@@ -43,18 +42,15 @@ export type ContextFactory = (headers: Headers, ip?: string, setCookie?: (cookie
 /**
  * Builds the context factory /graphql uses. It is the one place a request's caller is read.
  *
- * @param deps - The database, the auth host, the sign-in limiter and the mailer every resolver is given.
+ * @param deps - The database, the auth instance, the sign-in limiter and the mailer every resolver is given.
  * @returns The factory.
  */
-export function createContextFactory({ db, authHost, limiter, mailer = sendMail }: ContextDeps): ContextFactory {
+export function createContextFactory({ db, auth, limiter, mailer = sendMail }: ContextDeps): ContextFactory {
   return async (headers, ip = UNKNOWN_IP, setCookie = () => {}) => {
-    // Asked per request: a rebuild swaps the instance while the server runs.
-    const auth = authHost.current();
     const userId = await sessionUserId(auth, headers);
     return {
       db,
       auth,
-      authHost,
       limiter,
       mailer,
       userId,
@@ -69,7 +65,7 @@ export function createContextFactory({ db, authHost, limiter, mailer = sendMail 
 /**
  * Builds the Yoga handler for /graphql.
  *
- * @param deps - The database, the auth host and the sign-in limiter.
+ * @param deps - The database, the auth instance and the sign-in limiter.
  * @returns The Yoga instance, callable as Express middleware.
  */
 export function createGraphQLHandler(deps: ContextDeps) {

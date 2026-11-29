@@ -9,8 +9,11 @@ import { requireAuth } from '../core/errors.ts';
 /** better-auth's own tables. Never exposed: they hold session tokens and provider credentials. */
 export const AUTH_TABLES = ['sessions', 'accounts', 'verifications'] as const;
 
-/** Tables only the server reads, because they hold a secret: the paired provider's client secret and its tokens. */
-export const SERVER_TABLES: readonly string[] = ['oidcSettings'];
+/**
+ * Tables only the server reads, because they hold a secret: the OIDC providers (`ssoProviders`, the pairing plugin's)
+ * and the old pairing row (`oidcSettings`, read only by the boot move), with their client secrets and tokens.
+ */
+export const SERVER_TABLES: readonly string[] = ['oidcSettings', 'ssoProviders'];
 
 /** What the schema leaves out entirely. */
 export const exclude: SchemaExclusions = {

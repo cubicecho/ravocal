@@ -6,7 +6,6 @@ import { getTableName, is, sql, Table } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { type ExecutionResult, type GraphQLSchema, graphql } from 'graphql';
 import { inject } from 'vitest';
-import { type AuthHost, fixedAuthHost } from '../auth/auth-host.ts';
 import { type Auth, type AuthOptions, createAuth, type MagicLink } from '../auth/better-auth.ts';
 import type { MailMessage } from '../auth/email.ts';
 import { createRateLimiter, type RateLimiter } from '../auth/rate-limit.ts';
@@ -64,13 +63,14 @@ export interface TestAuth {
  * Builds better-auth over the test db, with magic links captured instead of sent.
  *
  * @param testDb - Test db.
- * @param [options] - The providers to offer and where they are (none by default), and settings that replace
- *   `AUTH_DEFAULTS`.
+ * @param [options] - Google and Facebook and where they are (none by default), settings that replace
+ *   `AUTH_DEFAULTS`, the environment's OIDC provider (left out, so never touched, unless given) and when the server
+ *   started, which opens the setup window. Every instance over one database must agree on `pinned`.
  * @returns The auth instance and the captured links.
  */
 export function createTestAuth(
   testDb: TestDb,
-  options: Pick<AuthOptions, 'providers' | 'providerEndpoints' | 'settings'> = {},
+  options: Pick<AuthOptions, 'providers' | 'providerEndpoints' | 'settings' | 'pinned' | 'startedAt'> = {},
 ): TestAuth {
   const links: MagicLink[] = [];
   const auth = createAuth(testDb, {
@@ -214,15 +214,10 @@ export interface TestClient {
 /** Collaborators a client shares with other clients, or swaps for its own. */
 export interface ClientDeps {
   /**
-   * Pass one to read the links it captured, or to share sessions across clients.
+   * Pass one to read the links it captured, to share sessions across clients, or to offer providers.
    * @defaultValue One `createTestAuth(db).auth` per database
    */
   auth?: Auth;
-  /**
-   * Pass one to offer providers, or to see a rebuild.
-   * @defaultValue `fixedAuthHost(auth)`, which offers none
-   */
-  authHost?: AuthHost;
   /**
    * Pass a small one to reach the budget.
    * @defaultValue `createRateLimiter()`
@@ -264,14 +259,13 @@ export function createClient(testDb: TestDb, userId: string | null, deps: Client
   schemas.set(testDb, schemaForRun);
   const sharedAuth = auths.get(testDb) ?? createTestAuth(testDb).auth;
   auths.set(testDb, sharedAuth);
-  const authHost = deps.authHost ?? fixedAuthHost(deps.auth ?? sharedAuth);
+  const auth = deps.auth ?? sharedAuth;
   const { cookies = [], mail = [] } = deps;
 
   const run: TestClient['run'] = (query, variables) => {
     const contextValue: Context = {
       db: testDb,
-      auth: authHost.current(),
-      authHost,
+      auth,
       limiter,
       mailer: async (message) => {
         mail.push(message);

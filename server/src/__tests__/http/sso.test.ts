@@ -1,18 +1,18 @@
 import { once } from 'node:events';
 import type { Server } from 'node:http';
-import { accounts, users } from '@cubicecho/ravocal-db/schema';
+import type { PinnedProvider } from '@cubicecho/better-auth-oidc-pairing';
+import { accounts, ssoProviders, users } from '@cubicecho/ravocal-db/schema';
 import { eq } from 'drizzle-orm';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type AuthHost, createAuthHost, fixedAuthHost } from '../../auth/auth-host.ts';
-import type { Auth, MagicLink } from '../../auth/better-auth.ts';
+import { type Auth, createAuth, type MagicLink } from '../../auth/better-auth.ts';
 import { createRateLimiter } from '../../auth/rate-limit.ts';
-import { ProviderId } from '../../core/config.ts';
+import { OIDC_PROVIDER_ID, ProviderId } from '../../core/config.ts';
 import { AUTH_DEFAULTS } from '../../core/defaults.ts';
 import { ErrorCode } from '../../core/errors.ts';
 import { MS_PER_MINUTE } from '../../core/wire.ts';
 import { createApp } from '../../http/app.ts';
-import { appRedirect, SsoError } from '../../http/sso.ts';
+import { appRedirect, SSO_CALLBACK_PATH, SsoError, ssoSignInUrl } from '../../http/sso.ts';
 import {
   bearer,
   closeTestDb,
@@ -30,12 +30,14 @@ import { cookiesFrom, locationOf } from './fixtures/browser.ts';
 import { FAKE_PROVIDERS, type FakeProvider, startFakeProvider } from './fixtures/fake-provider.ts';
 import type { OidcClient } from './fixtures/oidc-issuer.ts';
 
-// A provider's whole sign-in through the real app, over HTTP, against a stand-in for Google and Facebook on a loopback
-// port (fixtures/fake-provider.ts). The test plays the browser: it follows each redirect by hand, carrying cookies.
+// A provider's whole sign-in through the real app, over HTTP, against a stand-in for Google, Facebook and the
+// environment's OIDC provider on a loopback port (fixtures/fake-provider.ts). The test plays the browser: it follows
+// each redirect by hand, carrying cookies. Google and Facebook are better-auth's genericOAuth; the OIDC provider is
+// @better-auth/sso's, kept by the pairing plugin as its `pinned` provider. Pairing has a suite of its own.
 
 const VERIFY = 'mutation ($token: String!) { verifyOneTimeToken(token: $token) { token userId } }';
 const ME = '{ getSession { user { id email } } }';
-const CONFIG = '{ authConfig { providers { id name signInUrl } } }';
+const CONFIG = '{ authConfig { providers { id name signInUrl } ssoProviders { providerId name signInUrl } } }';
 const LINK = 'mutation ($provider: String!) { linkSocialAccount(provider: $provider) { url } }';
 const ACCOUNTS = '{ listUserAccounts { id providerId } }';
 const UNLINK = 'mutation ($accountId: String!) { unlinkAccount(accountId: $accountId) { status } }';
@@ -50,7 +52,6 @@ let db: TestDb;
 let provider: FakeProvider;
 let auth: Auth;
 let links: MagicLink[];
-let authHost: AuthHost;
 let server: Server;
 let appUrl: string;
 
@@ -58,19 +59,34 @@ let appUrl: string;
  * Serves the real app on a free port. APP_URL has to name that port before the app's auth is built, so the app is
  * mounted into an outer one that is already listening.
  *
- * @param build - Builds the auth host, once APP_URL and SERVER_URL are set.
- * @returns The host it was built with.
+ * @param build - Builds the auth instance, once APP_URL and SERVER_URL are set.
+ * @returns The instance it was built with.
  */
-async function serve(build: () => Promise<AuthHost>): Promise<AuthHost> {
+async function serve(build: () => Auth): Promise<Auth> {
   const outer = express();
   server = outer.listen(0, '127.0.0.1');
   await once(server, 'listening');
   appUrl = `http://127.0.0.1:${portOf(server)}`;
   vi.stubEnv('APP_URL', appUrl);
   vi.stubEnv('SERVER_URL', appUrl);
-  const host = await build();
-  outer.use(createApp({ db, authHost: host, limiter: createRateLimiter() }));
-  return host;
+  const built = build();
+  outer.use(createApp({ db, auth: built, limiter: createRateLimiter() }));
+  return built;
+}
+
+/**
+ * Builds the suite's auth instance: Google and Facebook at the stand-in, and the links it sends captured.
+ *
+ * @param [options] - The environment's OIDC provider, and settings that replace `AUTH_DEFAULTS`.
+ * @returns The instance, also kept as the suite's `auth`.
+ */
+function suiteAuth(options: Pick<Parameters<typeof createTestAuth>[1] & object, 'pinned' | 'settings'> = {}): Auth {
+  ({ auth, links } = createTestAuth(db, {
+    providers: FAKE_PROVIDERS,
+    providerEndpoints: provider.endpoints,
+    ...options,
+  }));
+  return auth;
 }
 
 beforeAll(async () => {
@@ -84,10 +100,7 @@ beforeEach(async () => {
   provider = await startFakeProvider();
   // Refusals are logged by better-auth and by http/sso.ts; keep them out of the run's output.
   vi.spyOn(console, 'error').mockImplementation(() => {});
-  authHost = await serve(async () => {
-    ({ auth, links } = createTestAuth(db, { providers: FAKE_PROVIDERS, providerEndpoints: provider.endpoints }));
-    return fixedAuthHost(auth, FAKE_PROVIDERS);
-  });
+  await serve(() => suiteAuth());
 });
 
 afterEach(async () => {
@@ -299,11 +312,7 @@ describe('signing in with Facebook', () => {
   it('sends the reader back to the login page when Graph never answers for the profile', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await serve(async () => {
-      const settings = { providerTimeoutMs: PROFILE_TIMEOUT_MS };
-      ({ auth } = createTestAuth(db, { providers: FAKE_PROVIDERS, providerEndpoints: provider.endpoints, settings }));
-      return fixedAuthHost(auth, FAKE_PROVIDERS);
-    });
+    await serve(() => suiteAuth({ settings: { providerTimeoutMs: PROFILE_TIMEOUT_MS } }));
     provider.hangFacebookProfile = true;
     const { location } = await signIn(ProviderId.Facebook);
     expect(`${location.origin}${location.pathname}`).toBe(`${appUrl}/login`);
@@ -315,23 +324,56 @@ describe('signing in with Facebook', () => {
 
 describe('signing in with the OIDC provider set in the environment', () => {
   /**
-   * Sets the provider in the environment as an operator would, for a client the stand-in has registered, and serves
-   * the app built from it.
+   * The environment's provider, as index.ts reads it from OIDC_*.
    *
-   * @param client - The client, and how it sends its secret (or that it has none).
+   * @param client - The client the operator registered at the stand-in by hand.
+   * @returns What index.ts passes as `pinned`.
    */
-  async function serveWithEnvOidc(client: OidcClient): Promise<void> {
+  function pinnedFor(client: OidcClient): PinnedProvider {
+    return {
+      issuer: provider.oidcIssuer,
+      clientId: client.clientId,
+      clientSecret: client.clientSecret ?? '',
+      clientAuth: client.method === 'client_secret_post' ? 'client_secret_post' : 'client_secret_basic',
+      name: 'Company SSO',
+    };
+  }
+
+  /**
+   * Serves the app with the environment's provider pinned, beside Google and Facebook.
+   *
+   * @param [client] - The client, and how it sends its secret. The stand-in's Basic one by default.
+   * @param [pinned] - What is pinned, when not that client: null as a boot with OIDC_ISSUER unset.
+   */
+  async function serveWithEnvOidc(
+    client: OidcClient = provider.oidcClient,
+    pinned: PinnedProvider | null = pinnedFor(client),
+  ): Promise<void> {
     provider.oidcClient = client;
-    vi.stubEnv('OIDC_ISSUER', provider.oidcIssuer);
-    vi.stubEnv('OIDC_CLIENT_ID', client.clientId);
-    if (client.clientSecret !== undefined) {
-      vi.stubEnv('OIDC_CLIENT_SECRET', client.clientSecret);
-    }
-    if (client.method === 'client_secret_post') {
-      vi.stubEnv('OIDC_CLIENT_AUTH', client.method);
-    }
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await serve(() => createAuthHost(db, { secret: TEST_SECRET, providerEndpoints: provider.endpoints }));
+    await serve(() => suiteAuth({ pinned }));
+  }
+
+  /**
+   * Walks the browser through an OIDC sign-in: the plugin's start route, the provider, sso's callback.
+   *
+   * @param [providerId] - The provider to sign in with. The environment's by default.
+   * @param [tamper] - Changes the provider's redirect before the browser follows it.
+   * @returns Where the callback sent the browser, and the callback's response.
+   */
+  async function signInOidc(
+    providerId = OIDC_PROVIDER_ID,
+    tamper?: (back: URL) => void,
+  ): Promise<{ location: URL; callback: Response }> {
+    const start = await fetch(ssoSignInUrl(providerId), { redirect: 'manual' });
+    const authorizeUrl = locationOf(start).toString();
+    expect(authorizeUrl.startsWith(`${provider.oidcIssuer}/auth?`)).toBe(true);
+    expect(new URL(authorizeUrl).searchParams.get('redirect_uri')).toBe(`${appUrl}${SSO_CALLBACK_PATH}/${providerId}`);
+    const callback = await returnFromProvider(authorizeUrl, cookiesFrom(start), (back) => {
+      back.searchParams.set('iss', provider.oidcIssuer);
+      tamper?.(back);
+    });
+    return { location: locationOf(callback), callback };
   }
 
   it.each<[string, OidcClient]>([
@@ -340,25 +382,144 @@ describe('signing in with the OIDC provider set in the environment', () => {
       'a secret in the form (OIDC_CLIENT_AUTH=client_secret_post)',
       { clientId: 'ravocal-oidc', clientSecret: 'oidc-secret', method: 'client_secret_post' },
     ],
-    ['no secret, as a public client', { clientId: 'ravocal-public', method: 'none' }],
-  ])('signs in as a client that sends %s', async (_sends, client) => {
+  ])('signs in as a client that sends %s, through the new redirect URI', async (_sends, client) => {
     await serveWithEnvOidc(client);
-    const session = await verified((await signIn(ProviderId.Oidc)).location);
+    const { location, callback } = await signInOidc();
+    // The session reaches the app as a bearer token, never as a cookie or a header on the redirect.
+    expect(callback.headers.getSetCookie().some((cookie) => cookie.includes('session_token'))).toBe(false);
+    expect(callback.headers.get('set-auth-token')).toBeNull();
+    const session = await verified(location);
     const { body } = await graphqlOverHttp(ME, {}, session.token);
     expect(body.data.getSession.user).toEqual({ id: session.userId, email: provider.oidc.email });
-    expect(await providersOf(session.userId)).toEqual([ProviderId.Oidc]);
+    expect(await providersOf(session.userId)).toEqual([OIDC_PROVIDER_ID]);
+  });
+
+  it('spends its one-time token once', async () => {
+    await serveWithEnvOidc();
+    const { location } = await signInOidc();
+    await verified(location);
+    const again = await createClient(db, null, { auth }).expectError(VERIFY, {
+      token: location.searchParams.get('token'),
+    });
+    expect(again.code).toBe(ErrorCode.BadUserInput);
+  });
+
+  it('is listed in authConfig beside Google and Facebook, which keep their own routes', async () => {
+    await serveWithEnvOidc();
+    const { authConfig } = await createClient(db, null, { auth }).expectOk(CONFIG);
+    expect(authConfig.providers.map((offered: { id: string }) => offered.id)).toEqual([
+      ProviderId.Google,
+      ProviderId.Facebook,
+    ]);
+    expect(authConfig.ssoProviders).toEqual([
+      { providerId: OIDC_PROVIDER_ID, name: 'Company SSO', signInUrl: ssoSignInUrl(OIDC_PROVIDER_ID) },
+    ]);
+    // Google still signs in through genericOAuth's callback, with sso installed beside it.
+    expect((await verified((await signIn(ProviderId.Google)).location)).userId).toBeTypeOf('string');
+  });
+
+  it('names a new account from preferred_username when the provider sends no name', async () => {
+    await serveWithEnvOidc();
+    provider.oidc = { sub: 'o-bob', email: 'bob@example.com', email_verified: true, preferred_username: 'bobby' };
+    const session = await verified((await signInOidc()).location);
+    expect(await userByEmail('bob@example.com')).toMatchObject({ id: session.userId, name: 'bobby' });
+  });
+
+  it("names a new account from the address's local part when the provider sends neither", async () => {
+    await serveWithEnvOidc();
+    provider.oidc = { sub: 'o-bob', email: 'bob@example.com', email_verified: true };
+    const session = await verified((await signInOidc()).location);
+    expect(await userByEmail('bob@example.com')).toMatchObject({ id: session.userId, name: 'bob' });
+  });
+
+  it('signs in to an account made under SECURE_LOCAL_NET when the provider checked the address, and confirms it', async () => {
+    await serveWithEnvOidc();
+    vi.stubEnv('SECURE_LOCAL_NET', 'true');
+    const { signInMagicLink } = await createClient(db, null, { auth }).expectOk(SIGN_IN, { email: 'ada@example.com' });
+    vi.stubEnv('SECURE_LOCAL_NET', '');
+
+    expect((await verified((await signInOidc()).location)).userId).toBe(signInMagicLink.userId);
+    expect((await userByEmail('ada@example.com'))?.emailVerified).toBe(true);
+    expect(await providersOf(signInMagicLink.userId)).toEqual([OIDC_PROVIDER_ID]);
+  });
+
+  it('refuses an address the provider did not say it checked when an account already has it', async () => {
+    await serveWithEnvOidc();
+    const existing = await createUser(db, 'ada@example.com');
+    // No email_verified claim at all: unchecked, as for Google.
+    provider.oidc = { sub: 'o-ada', email: 'ada@example.com', name: 'Ada' };
+    const { location } = await signInOidc();
+    expect(location.pathname).toBe('/login');
+    // @better-auth/sso's wording of better-auth's account_not_linked; the login page knows both.
+    expect(location.searchParams.get('error')).toBe('account not linked');
+    expect(await providersOf(existing)).toEqual([]);
+  });
+
+  it('ends a Facebook sign-up and its sessions when a sign-in the provider checked proves the address', async () => {
+    await serveWithEnvOidc();
+    provider.facebook = { id: 'fb-mallory', name: 'Mallory', email: 'ada@example.com' };
+    const attacker = await verified((await signIn(ProviderId.Facebook)).location);
+    const owner = await verified((await signInOidc()).location);
+    expect(owner.userId).toBe(attacker.userId);
+    expect(await sessionOwner(attacker.token)).toBeNull();
+    expect(await sessionOwner(owner.token)).toBe(owner.userId);
+    expect(await providersOf(owner.userId)).toEqual([OIDC_PROVIDER_ID]);
   });
 
   it('sends a reader whose id token has no address back to the login page', async () => {
-    await serveWithEnvOidc(provider.oidcClient);
+    await serveWithEnvOidc();
     provider.oidc = { sub: 'o-nomail', name: 'No Mail' };
-    const { location } = await signIn(ProviderId.Oidc);
+    const { location } = await signInOidc();
     expect(location.pathname).toBe('/login');
-    expect(location.searchParams.get('error')).toBe('email_not_found');
+    expect(location.searchParams.get('error')).toBeTruthy();
+    expect(location.searchParams.get('token')).toBeNull();
     expect(await db.select().from(users)).toEqual([]);
   });
-});
 
+  it('refuses a callback whose state does not match', async () => {
+    await serveWithEnvOidc();
+    const { location } = await signInOidc(OIDC_PROVIDER_ID, (back) => back.searchParams.set('state', 'forged'));
+    expect(location.pathname).toBe('/login');
+    expect(location.searchParams.get('error')).toBeTruthy();
+    expect(location.searchParams.get('token')).toBeNull();
+  });
+
+  it('sends a button for a provider that is gone back to the login page, saying so', async () => {
+    await serveWithEnvOidc();
+    const location = locationOf(await fetch(ssoSignInUrl('nobody'), { redirect: 'manual' }));
+    expect(`${location.origin}${location.pathname}`).toBe(`${appUrl}/login`);
+    expect(location.searchParams.get('error')).toBe(SsoError.Off);
+  });
+
+  it('is forgotten at the next boot once OIDC_ISSUER is unset', async () => {
+    await serveWithEnvOidc();
+    await createClient(db, null, { auth }).expectOk(CONFIG);
+    expect(await db.select().from(ssoProviders)).toHaveLength(1);
+    await serveWithEnvOidc(provider.oidcClient, null);
+    expect((await createClient(db, null, { auth }).expectOk(CONFIG)).authConfig.ssoProviders).toEqual([]);
+    expect(await db.select().from(ssoProviders)).toEqual([]);
+  });
+
+  it('cannot be connected from Settings, but counts as a way to sign in when disconnecting another', async () => {
+    await serveWithEnvOidc();
+    // Unchecked, so the address stays unconfirmed and no email link counts as a way in.
+    provider.oidc = { sub: 'o-ada', email: 'ada@example.com', name: 'Ada' };
+    const session = await verified((await signInOidc()).location);
+    const client = createClient(db, session.userId, { auth, headers: bearer(session.token) });
+    expect((await client.expectError(LINK, { provider: OIDC_PROVIDER_ID })).code).toBe(ErrorCode.BadUserInput);
+
+    await connect(ProviderId.Facebook, session.token);
+    const { listUserAccounts } = await client.expectOk(ACCOUNTS);
+    const accountOf = (id: string) =>
+      listUserAccounts.find((account: { providerId: string }) => account.providerId === id).id;
+    expect(await client.expectOk(UNLINK, { accountId: accountOf(ProviderId.Facebook) })).toEqual({
+      unlinkAccount: { status: true },
+    });
+    const { code } = await client.expectError(UNLINK, { accountId: accountOf(OIDC_PROVIDER_ID) });
+    expect(code).toBe(ErrorCode.BadUserInput);
+    expect(await providersOf(session.userId)).toEqual([OIDC_PROVIDER_ID]);
+  });
+});
 /**
  * Starts a link over GraphQL as the app does, then follows it through the provider back to the app.
  *
@@ -419,13 +580,13 @@ describe('connecting a provider in Settings', () => {
 
   it('refuses a provider this instance does not offer', async () => {
     const reader = await createUser(db, 'ada@example.com');
-    const linkless = fixedAuthHost(
-      auth,
-      FAKE_PROVIDERS.filter((offered) => offered.id === ProviderId.Google),
-    );
+    const googleOnly = createTestAuth(db, {
+      providers: FAKE_PROVIDERS.filter((offered) => offered.id === ProviderId.Google),
+      providerEndpoints: provider.endpoints,
+    }).auth;
     const client = createClient(db, reader, {
-      authHost: linkless,
-      headers: bearer(await createSessionToken(auth, reader)),
+      auth: googleOnly,
+      headers: bearer(await createSessionToken(googleOnly, reader)),
     });
     const { code } = await client.expectError(LINK, { provider: ProviderId.Facebook });
     expect(code).toBe(ErrorCode.BadUserInput);
@@ -495,7 +656,7 @@ describe('disconnecting a provider', () => {
    */
   async function facebookOnlyReader() {
     const session = await verified((await signIn(ProviderId.Facebook)).location);
-    const client = createClient(db, session.userId, { authHost, headers: bearer(session.token) });
+    const client = createClient(db, session.userId, { auth, headers: bearer(session.token) });
     const { listUserAccounts } = await client.expectOk(ACCOUNTS);
     return { client, userId: session.userId, accountId: listUserAccounts[0].id };
   }
@@ -518,7 +679,7 @@ describe('disconnecting a provider', () => {
 describe('the start and callback routes', () => {
   it.each(['github', ProviderId.Google])('send %s back to the login page when it is not offered', async (id) => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await serve(async () => fixedAuthHost(createTestAuth(db).auth));
+    await serve(() => createTestAuth(db).auth);
     for (const path of [`/sso/${id}`, `/api/auth/callback/${id}?code=c&state=s`]) {
       const location = locationOf(await fetch(`${appUrl}${path}`, { redirect: 'manual' }));
       expect(`${location.origin}${location.pathname}`).toBe(`${appUrl}/login`);
@@ -552,16 +713,16 @@ describe('appRedirect', () => {
 
 describe('authConfig.providers', () => {
   /**
-   * Builds a host from the environment as it is now, as index.ts does.
+   * Builds an instance from the environment as it is now, as index.ts does.
    *
-   * @returns The host.
+   * @returns The instance.
    */
-  const hostFromEnvironment = () => createAuthHost(db, { secret: TEST_SECRET, providerEndpoints: provider.endpoints });
+  const authFromEnvironment = () => createAuth(db, { secret: TEST_SECRET, providerEndpoints: provider.endpoints });
 
   it('is empty with no provider in the environment', async () => {
-    const host = await hostFromEnvironment();
-    const { authConfig } = await createClient(db, null, { authHost: host }).expectOk(CONFIG);
+    const { authConfig } = await createClient(db, null, { auth: authFromEnvironment() }).expectOk(CONFIG);
     expect(authConfig.providers).toEqual([]);
+    expect(authConfig.ssoProviders).toEqual([]);
   });
 
   it('lists each provider set in the environment, with where its button points', async () => {
@@ -569,29 +730,10 @@ describe('authConfig.providers', () => {
     vi.stubEnv('GOOGLE_CLIENT_SECRET', 'secret');
     vi.stubEnv('FACEBOOK_CLIENT_ID', 'id');
     vi.stubEnv('FACEBOOK_CLIENT_SECRET', 'secret');
-    const host = await hostFromEnvironment();
-    const { authConfig } = await createClient(db, null, { authHost: host }).expectOk(CONFIG);
+    const { authConfig } = await createClient(db, null, { auth: authFromEnvironment() }).expectOk(CONFIG);
     expect(authConfig.providers).toEqual([
       { id: ProviderId.Google, name: 'Google', signInUrl: `${appUrl}/sso/${ProviderId.Google}` },
       { id: ProviderId.Facebook, name: 'Facebook', signInUrl: `${appUrl}/sso/${ProviderId.Facebook}` },
     ]);
-  });
-
-  it('follows a rebuild, so a provider set later is offered without a restart', async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    const host = await serve(hostFromEnvironment);
-    const client = createClient(db, null, { authHost: host });
-    expect((await client.expectOk(CONFIG)).authConfig.providers).toEqual([]);
-    expect(locationOf(await fetch(`${appUrl}/sso/${ProviderId.Facebook}`, { redirect: 'manual' })).pathname).toBe(
-      '/login',
-    );
-
-    vi.stubEnv('FACEBOOK_CLIENT_ID', 'ravocal-facebook');
-    vi.stubEnv('FACEBOOK_CLIENT_SECRET', 'facebook-secret');
-    await host.rebuild();
-    const { providers } = (await client.expectOk(CONFIG)).authConfig;
-    expect(providers.map((offered: { id: string }) => offered.id)).toEqual([ProviderId.Facebook]);
-    const start = await fetch(`${appUrl}/sso/${ProviderId.Facebook}`, { redirect: 'manual' });
-    expect(locationOf(start).toString().startsWith(provider.endpoints.facebook.authorizationUrl)).toBe(true);
   });
 });
