@@ -1,29 +1,30 @@
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { format } from 'node:util';
-import { accounts, oidcSettings, users } from '@cubicecho/ravocal-db/schema';
+import { PairingFailure } from '@cubicecho/better-auth-oidc-pairing';
+import { accounts, ssoProviders, users } from '@cubicecho/ravocal-db/schema';
 import { eq } from 'drizzle-orm';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type AuthHost, createAuthHost } from '../../auth/auth-host.ts';
+import { isAdmin, isSetupWindowOpen, mayChangeSignIn, openSetupWindow } from '../../auth/admin.ts';
+import type { Auth } from '../../auth/better-auth.ts';
 import { createRateLimiter } from '../../auth/rate-limit.ts';
-import { ProviderId } from '../../core/config.ts';
 import { AUTH_DEFAULTS } from '../../core/defaults.ts';
 import { ErrorCode } from '../../core/errors.ts';
-import { HttpStatus } from '../../core/wire.ts';
+import { HttpStatus, MS_PER_MINUTE } from '../../core/wire.ts';
 import { createApp } from '../../http/app.ts';
-import { SsoError } from '../../http/sso.ts';
-import { PairingFailure, parseSetupUrl } from '../../sso/pairing.ts';
-import { readPairedOidc, SsoSource } from '../../sso/settings.ts';
+import { SSO_CALLBACK_PATH, SsoError, ssoSignInUrl } from '../../http/sso.ts';
+import { SETUP_WINDOW_CLOSED, SsoSource } from '../../sso/resolvers.ts';
 import {
+  bearer,
   closeTestDb,
   createClient,
   createSessionToken,
+  createTestAuth,
   createTestDb,
   createUser,
   portOf,
   resetTestDb,
-  TEST_SECRET,
   type TestDb,
 } from '../helpers.ts';
 import { cookiesFrom, locationOf } from '../http/fixtures/browser.ts';
@@ -36,23 +37,27 @@ import {
   startFakeDcr,
 } from './fixtures/fake-dcr.ts';
 
-// Pairing the instance with an OIDC provider by pasting a setup URL, through the real app over HTTP, against a
-// stand-in that does Dynamic Client Registration on a loopback port (fixtures/fake-dcr.ts); then signing in through
-// the provider it paired, playing the browser.
+// Pairing the instance with OIDC providers by pasting a setup URL, through the real app over HTTP and the pairing
+// plugin, against a stand-in that does Dynamic Client Registration on a loopback port (fixtures/fake-dcr.ts); then
+// signing in through a provider it paired, playing the browser.
 
-const SETUP = '{ ssoSetup { source issuer name canPair redirectUri } }';
-const PAIR = 'mutation ($url: String!) { pairSso(setupUrl: $url) { source issuer name canPair } }';
-const UNPAIR = 'mutation { unpairSso { source issuer name canPair } }';
-const CONFIG = '{ authConfig { providers { id name signInUrl } } }';
+const SETUP = `{
+  ssoSetup { canPair maxProviders setupWindowEndsAt providers { providerId name source issuer redirectUri } }
+}`;
+const PAIR = 'mutation ($url: String!) { pairSso(setupUrl: $url) { canPair providers { providerId name source } } }';
+const UNPAIR = 'mutation ($id: String!) { unpairSso(providerId: $id) { providers { providerId } } }';
+const CONFIG = '{ authConfig { ssoProviders { providerId name signInUrl } } }';
 const VERIFY = 'mutation ($token: String!) { verifyOneTimeToken(token: $token) { token userId } }';
 const ME = '{ getSession { user { id email name } } }';
 
 /** A setup token that was never handed out, or was spent. */
 const SPENT_TOKEN = 'iat-spent-9876543210';
+/** What the stand-in calls itself in its setup URL, and so the id it is paired under. */
+const NAME = 'heautou';
 
 let db: TestDb;
 let dcr: FakeDcr;
-let host: AuthHost;
+let auth: Auth;
 let server: Server;
 let appUrl: string;
 /** Every line logged during the test, formatted as the console would print it. */
@@ -83,8 +88,8 @@ beforeEach(async () => {
   appUrl = `http://127.0.0.1:${portOf(server)}`;
   vi.stubEnv('APP_URL', appUrl);
   vi.stubEnv('SERVER_URL', appUrl);
-  host = await createAuthHost(db, { secret: TEST_SECRET });
-  outer.use(createApp({ db, authHost: host, limiter: createRateLimiter() }));
+  auth = createTestAuth(db).auth;
+  outer.use(createApp({ db, auth, limiter: createRateLimiter() }));
 });
 
 afterEach(async () => {
@@ -161,7 +166,7 @@ async function refused(query: string, variables: Record<string, unknown> = {}, t
 async function makeAdmin(email: string): Promise<{ id: string; token: string }> {
   const id = await createUser(db, email);
   await db.update(users).set({ isAdmin: true, emailVerified: true }).where(eq(users.id, id));
-  return { id, token: await createSessionToken(host.current(), id) };
+  return { id, token: await createSessionToken(auth, id) };
 }
 
 /**
@@ -172,121 +177,88 @@ async function makeAdmin(email: string): Promise<{ id: string; token: string }> 
  */
 async function makeMember(email: string): Promise<{ id: string; token: string }> {
   const id = await createUser(db, email);
-  return { id, token: await createSessionToken(host.current(), id) };
+  return { id, token: await createSessionToken(auth, id) };
 }
 
 /**
- * Reads the providers the login page offers.
+ * Reads the OIDC providers the login page offers.
  *
  * @returns Their ids.
  */
 async function offered(): Promise<string[]> {
   const { authConfig } = await ok(CONFIG);
-  return authConfig.providers.map((provider: { id: string }) => provider.id);
+  return authConfig.ssoProviders.map((provider: { providerId: string }) => provider.providerId);
 }
 
-describe('setup URLs', () => {
-  it('are taken apart into the issuer, the token and the name', () => {
-    expect(parseSetupUrl(' https://id.example.com/oidc/?x=1#setup=abc&name=heautou ')).toEqual({
-      issuer: 'https://id.example.com/oidc',
-      token: 'abc',
-      name: 'heautou',
-    });
-  });
-
-  it('name a provider with no name SSO', () => {
-    expect(parseSetupUrl('http://id.lan/oidc#setup=abc').name).toBe(AUTH_DEFAULTS.oidcName);
-    expect(parseSetupUrl('http://id.lan/oidc#setup=abc&name=%20').name).toBe('SSO');
-  });
-
-  it.each([
-    ['not a URL', 'not a url', /not a URL/],
-    ['not http(s)', 'ftp://id.example.com/oidc#setup=abc', /https:\/\//],
-    ['without a setup token', 'https://id.example.com/oidc#name=heautou', /no setup token/],
-    ['with an empty setup token', 'https://id.example.com/oidc#setup=', /no setup token/],
-  ])('refuse anything %s as BAD_URL', (_what, text, message) => {
-    expect(() => parseSetupUrl(text)).toThrow(message);
-    expect(() => parseSetupUrl(text)).toThrow(expect.objectContaining({ reason: PairingFailure.BadUrl }));
-  });
-
-  it('are refused in production as BAD_URL when they are http:// on a public host', () => {
-    vi.stubEnv('NODE_ENV', 'production');
-    const text = `http://id.example.com/oidc#setup=${SETUP_TOKEN}`;
-    expect(() => parseSetupUrl(text)).toThrow(expect.objectContaining({ reason: PairingFailure.BadUrl }));
-    expect(() => parseSetupUrl(text)).toThrow(/https:\/\//);
-    expect(parseSetupUrl(`https://id.example.com/oidc#setup=${SETUP_TOKEN}`).issuer).toBe(
-      'https://id.example.com/oidc',
-    );
-    expect(parseSetupUrl(`http://id.lan/oidc#setup=${SETUP_TOKEN}`).issuer).toBe('http://id.lan/oidc');
-  });
-
-  it('are refused over the API as BAD_USER_INPUT, with the reason', async () => {
-    expect(await refused(PAIR, { url: 'https://id.example.com/oidc' })).toMatchObject({
-      code: ErrorCode.BadUserInput,
-      reason: PairingFailure.BadUrl,
-    });
-    expect(await refused(PAIR, { url: '  ' })).toMatchObject({ code: ErrorCode.BadUserInput });
-    expect(dcr.registrations).toEqual([]);
-  });
-});
+/**
+ * Builds an auth instance whose server started longer ago than the setup window lasts.
+ *
+ * @returns The instance.
+ */
+function lateAuth(): Auth {
+  const startedAt = new Date(Date.now() - (AUTH_DEFAULTS.ssoSetupWindowMinutes + 1) * MS_PER_MINUTE);
+  return createTestAuth(db, { startedAt }).auth;
+}
 
 describe('pairSso', () => {
   it('registers the callback as the redirect URI and offers the button without a restart', async () => {
     expect(await offered()).toEqual([]);
-    expect((await ok(SETUP)).ssoSetup).toEqual({
-      source: SsoSource.None,
-      issuer: null,
-      name: null,
+    expect((await ok(SETUP)).ssoSetup).toMatchObject({
+      providers: [],
       canPair: true,
-      redirectUri: `${appUrl}/api/auth/callback/oidc`,
+      maxProviders: AUTH_DEFAULTS.oidcMaxProviders,
     });
 
-    const { pairSso } = await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, 'heautou') });
-    expect(pairSso).toEqual({ source: SsoSource.Paired, issuer: dcr.issuer, name: 'heautou', canPair: true });
+    const { pairSso } = await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
+    expect(pairSso).toEqual({ canPair: true, providers: [{ providerId: NAME, name: NAME, source: SsoSource.Paired }] });
 
     expect(dcr.registrations).toEqual([
       {
         authorization: `Bearer ${SETUP_TOKEN}`,
-        body: {
+        body: expect.objectContaining({
           client_name: 'Ravocal',
-          redirect_uris: [`${appUrl}/api/auth/callback/oidc`],
+          redirect_uris: [`${appUrl}${SSO_CALLBACK_PATH}/${NAME}`],
           token_endpoint_auth_method: 'client_secret_basic',
-          grant_types: ['authorization_code'],
-          response_types: ['code'],
-        },
+        }),
       },
     ]);
-    expect(await readPairedOidc(db)).toEqual({
-      issuer: dcr.issuer,
-      clientId: REGISTERED.clientId,
-      clientSecret: REGISTERED.clientSecret,
-      clientAuth: 'client_secret_basic',
-      name: 'heautou',
-      registrationAccessToken: REGISTRATION_TOKEN,
-      registrationClientUri: `${dcr.issuer}/register/${REGISTERED.clientId}`,
-    });
-
-    const { authConfig } = await ok(CONFIG);
-    expect(authConfig.providers).toEqual([
-      { id: ProviderId.Oidc, name: 'heautou', signInUrl: `${appUrl}/sso/${ProviderId.Oidc}` },
+    expect((await ok(SETUP)).ssoSetup.providers).toEqual([
+      {
+        providerId: NAME,
+        name: NAME,
+        source: SsoSource.Paired,
+        issuer: dcr.issuer,
+        redirectUri: `${appUrl}${SSO_CALLBACK_PATH}/${NAME}`,
+      },
     ]);
+    expect((await ok(CONFIG)).authConfig.ssoProviders).toEqual([
+      { providerId: NAME, name: NAME, signInUrl: ssoSignInUrl(NAME) },
+    ]);
+
     // The running server's sign-in now goes to the provider, as the registered client.
-    const authorize = locationOf(await fetch(`${appUrl}/sso/${ProviderId.Oidc}`, { redirect: 'manual' }));
+    const authorize = locationOf(await fetch(ssoSignInUrl(NAME), { redirect: 'manual' }));
     expect(`${authorize.origin}${authorize.pathname}`).toBe(`${dcr.issuer}/auth`);
     expect(authorize.searchParams.get('client_id')).toBe(REGISTERED.clientId);
   });
 
-  it('pairs with a provider over http:// on this machine in production', async () => {
+  it('names a provider whose setup URL names none SSO', async () => {
+    const { pairSso } = await ok(PAIR, { url: dcr.setupUrl() });
+    expect(pairSso.providers).toEqual([{ providerId: 'sso', name: AUTH_DEFAULTS.oidcName, source: SsoSource.Paired }]);
+  });
+
+  it('refuses an http:// setup URL on a public host in production, before anything is sent', async () => {
     vi.stubEnv('NODE_ENV', 'production');
-    expect(dcr.issuer.startsWith('http://127.0.0.1:')).toBe(true);
-    expect((await ok(PAIR, { url: dcr.setupUrl() })).pairSso.source).toBe(SsoSource.Paired);
+    expect(await refused(PAIR, { url: `http://id.example.com/oidc#setup=${SPENT_TOKEN}` })).toMatchObject({
+      code: ErrorCode.BadUserInput,
+      reason: PairingFailure.BadUrl,
+    });
+    // A provider on this machine still pairs over http://.
+    await ok(PAIR, { url: dcr.setupUrl() });
   });
 
   it('says a spent setup URL is expired, and keeps nothing', async () => {
     const error = await refused(PAIR, { url: dcr.setupUrl(SPENT_TOKEN) });
     expect(error).toMatchObject({ code: ErrorCode.BadUserInput, reason: PairingFailure.Expired });
-    expect(error.message).toMatch(/Ask your provider for a new one/);
-    expect(await readPairedOidc(db)).toBeNull();
     expect(await offered()).toEqual([]);
   });
 
@@ -295,7 +267,6 @@ describe('pairSso', () => {
     const error = await refused(PAIR, { url: dcr.setupUrl() });
     expect(error).toMatchObject({ code: ErrorCode.BadUserInput, reason: PairingFailure.Refused });
     expect(error.message).toContain(BAD_REDIRECT_DESCRIPTION);
-    expect(await readPairedOidc(db)).toBeNull();
   });
 
   it('says when the provider is rate limiting, as TOO_MANY_REQUESTS', async () => {
@@ -313,95 +284,125 @@ describe('pairSso', () => {
       reason: PairingFailure.NotAProvider,
     });
     expect(dcr.registrations).toEqual([]);
-    expect(await readPairedOidc(db)).toBeNull();
-  });
-
-  it('refuses a registration endpoint that redirects, and never sends the token on', async () => {
-    dcr.answer = 'redirect';
-    const error = await refused(PAIR, { url: dcr.setupUrl() });
-    expect(error).toMatchObject({ code: ErrorCode.BadUserInput, reason: PairingFailure.NotAProvider });
-    expect(error.message).toMatch(/redirect/);
-    expect(dcr.registrations).toHaveLength(1);
-    expect(dcr.redirected).toEqual([]);
-    expect(await readPairedOidc(db)).toBeNull();
   });
 
   it('says nothing answers at an unreachable URL', async () => {
-    const error = await refused(PAIR, { url: `http://127.0.0.1:1/oidc#setup=${SETUP_TOKEN}` });
-    expect(error).toMatchObject({ code: ErrorCode.BadUserInput, reason: PairingFailure.NotAProvider });
-    expect(error.message).toMatch(/Could not reach http:\/\/127\.0\.0\.1:1/);
+    expect(await refused(PAIR, { url: 'http://127.0.0.1:1/oidc#setup=abc' })).toMatchObject({
+      code: ErrorCode.BadUserInput,
+      reason: PairingFailure.NotAProvider,
+    });
   });
 
-  it('says a provider without a registration endpoint cannot pair, and what to do instead', async () => {
+  it('says a provider without a registration endpoint cannot pair, and refuses what is not a setup URL', async () => {
     dcr.canRegister = false;
-    const error = await refused(PAIR, { url: dcr.setupUrl() });
-    expect(error).toMatchObject({ code: ErrorCode.BadUserInput, reason: PairingFailure.NoRegistration });
-    expect(error.message).toMatch(/OIDC_ISSUER and OIDC_CLIENT_ID/);
+    expect(await refused(PAIR, { url: dcr.setupUrl() })).toMatchObject({ reason: PairingFailure.NoRegistration });
+    for (const url of ['  ', 'not a url', 'https://id.example.com/oidc']) {
+      expect(await refused(PAIR, { url })).toMatchObject({
+        code: ErrorCode.BadUserInput,
+        reason: PairingFailure.BadUrl,
+      });
+    }
+    expect(dcr.registrations).toEqual([]);
   });
 
-  it('will not pair over an existing pairing', async () => {
+  it('will not pair the same issuer twice', async () => {
     await ok(PAIR, { url: dcr.setupUrl() });
-    const error = await refused(PAIR, { url: dcr.setupUrl() });
-    expect(error).toMatchObject({ code: ErrorCode.Conflict });
-    expect(error.message).toMatch(/Disconnect it first/);
+    expect(await refused(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, 'again') })).toMatchObject({
+      code: ErrorCode.Conflict,
+      reason: 'ALREADY_PAIRED',
+    });
     expect(dcr.registrations).toHaveLength(1);
+  });
+
+  it('pairs a second provider beside the first, and the login page offers both', async () => {
+    const second = await startFakeDcr();
+    try {
+      await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
+      const { pairSso } = await ok(PAIR, { url: second.setupUrl(SETUP_TOKEN, 'keycloak') });
+      expect(pairSso.providers.map((each: { providerId: string }) => each.providerId).sort()).toEqual([
+        NAME,
+        'keycloak',
+      ]);
+      expect((await offered()).sort()).toEqual([NAME, 'keycloak']);
+    } finally {
+      await second.close();
+    }
+  });
+
+  it(`refuses a provider past the limit of ${AUTH_DEFAULTS.oidcMaxProviders}`, async () => {
+    const others = await Promise.all(Array.from({ length: AUTH_DEFAULTS.oidcMaxProviders - 1 }, () => startFakeDcr()));
+    try {
+      // In process, each with a limiter of its own: this many pairings from one address would reach the throttle.
+      for (const [index, each] of [dcr, ...others].entries()) {
+        await createClient(db, null, { auth }).expectOk(PAIR, { url: each.setupUrl(SETUP_TOKEN, `provider-${index}`) });
+      }
+      // Refused before anything is asked of the provider, so nothing has to answer at this one.
+      const error = await createClient(db, null, { auth }).expectError(PAIR, {
+        url: 'http://127.0.0.1:1/oidc#setup=abc',
+      });
+      expect(error).toMatchObject({ code: ErrorCode.Conflict, extensions: { reason: 'TOO_MANY_PROVIDERS' } });
+      expect(await offered()).toHaveLength(AUTH_DEFAULTS.oidcMaxProviders);
+    } finally {
+      await Promise.all(others.map((each) => each.close()));
+    }
   });
 });
 
 describe('who may pair', () => {
-  it('is anyone while the instance has no accounts', async () => {
-    expect((await ok(SETUP)).ssoSetup.canPair).toBe(true);
-    expect((await ok(PAIR, { url: dcr.setupUrl() })).pairSso.source).toBe(SsoSource.Paired);
+  it('is anyone while nobody has an account and the setup window is open', async () => {
+    const { ssoSetup } = await ok(SETUP);
+    expect(ssoSetup.canPair).toBe(true);
+    expect(new Date(ssoSetup.setupWindowEndsAt).getTime()).toBe(auth.setupWindow.endsAt.getTime());
+    await ok(PAIR, { url: dcr.setupUrl() });
   });
 
-  it('is only the admin once anyone has an account', async () => {
+  it('is nobody signed out once the setup window has closed, and says what to do instead', async () => {
+    const late = lateAuth();
+    const anonymous = createClient(db, null, { auth: late });
+    const { ssoSetup } = await anonymous.expectOk(SETUP);
+    expect(ssoSetup.canPair).toBe(false);
+    expect(new Date(ssoSetup.setupWindowEndsAt).getTime()).toBe(late.setupWindow.endsAt.getTime());
+
+    const error = await anonymous.expectError(PAIR, { url: dcr.setupUrl() });
+    expect(error).toMatchObject({ code: ErrorCode.Forbidden, extensions: { reason: SETUP_WINDOW_CLOSED } });
+    expect(error.message).toMatch(/Restart the server/);
+    expect(error.message).toMatch(/Settings/);
+    expect(dcr.registrations).toEqual([]);
+  });
+
+  it('is only the admin once anyone has an account, at any time', async () => {
     const admin = await makeAdmin('admin@example.com');
     const member = await makeMember('member@example.com');
 
     for (const token of [undefined, member.token]) {
-      expect((await ok(SETUP, {}, token)).ssoSetup).toMatchObject({ canPair: false, issuer: null });
-      const error = await refused(PAIR, { url: dcr.setupUrl() }, token);
-      expect(error).toEqual({
+      expect((await ok(SETUP, {}, token)).ssoSetup).toMatchObject({ canPair: false, setupWindowEndsAt: null });
+      expect(await refused(PAIR, { url: dcr.setupUrl() }, token)).toEqual({
         code: ErrorCode.Forbidden,
-        reason: undefined,
+        reason: 'NOT_ALLOWED_TO_PAIR',
         message: 'Only the admin can change how people sign in.',
       });
     }
     expect(dcr.registrations).toEqual([]);
 
-    expect((await ok(SETUP, {}, admin.token)).ssoSetup.canPair).toBe(true);
-    await ok(PAIR, { url: dcr.setupUrl() }, admin.token);
-    expect((await ok(SETUP, {}, admin.token)).ssoSetup).toMatchObject({ source: SsoSource.Paired, issuer: dcr.issuer });
+    // The window is only for an instance nobody has signed in to: the admin pairs long after it closed.
+    const late = lateAuth();
+    const asAdmin = createClient(db, admin.id, { auth: late, headers: bearer(admin.token) });
+    await asAdmin.expectOk(PAIR, { url: dcr.setupUrl() });
+    expect((await ok(SETUP, {}, admin.token)).ssoSetup.providers).toMatchObject([{ issuer: dcr.issuer }]);
     // Everyone sees the button; only the admin sees where it goes.
-    expect((await ok(SETUP, {}, member.token)).ssoSetup).toMatchObject({ source: SsoSource.Paired, issuer: null });
-    expect((await refused(UNPAIR, {}, member.token)).code).toBe(ErrorCode.Forbidden);
-    expect(await readPairedOidc(db)).not.toBeNull();
+    expect((await ok(SETUP, {}, member.token)).ssoSetup.providers).toMatchObject([{ issuer: null }]);
+    expect((await refused(UNPAIR, { id: 'sso' }, member.token)).code).toBe(ErrorCode.Forbidden);
+    expect(await offered()).toEqual(['sso']);
   });
 
-  it('is nobody when OIDC_ISSUER names the provider, which wins over a pairing', async () => {
-    await ok(PAIR, { url: dcr.setupUrl() });
-    vi.stubEnv('OIDC_ISSUER', 'https://env.example.com/oidc/');
-    vi.stubEnv('OIDC_CLIENT_ID', 'env-client');
-    vi.stubEnv('OIDC_NAME', 'Corp SSO');
-    await host.rebuild();
-    const admin = await makeAdmin('admin@example.com');
-
-    expect((await ok(SETUP, {}, admin.token)).ssoSetup).toMatchObject({
-      source: SsoSource.Env,
-      issuer: null,
-      name: 'Corp SSO',
-      canPair: false,
-    });
-    expect((await ok(CONFIG)).authConfig.providers).toEqual([
-      { id: ProviderId.Oidc, name: 'Corp SSO', signInUrl: `${appUrl}/sso/${ProviderId.Oidc}` },
-    ]);
-    for (const query of [PAIR, UNPAIR]) {
-      expect(await refused(query, { url: dcr.setupUrl() }, admin.token)).toMatchObject({
-        code: ErrorCode.Forbidden,
-        message: "Sign-in is set by OIDC_ISSUER in the server's environment. Change it there.",
-      });
-    }
-    expect(dcr.deletions).toEqual([]);
+  it('opens the window for the configured minutes from the start', async () => {
+    const startedAt = new Date('2026-01-01T00:00:00Z');
+    const window = openSetupWindow(startedAt);
+    expect(window.endsAt.getTime() - startedAt.getTime()).toBe(AUTH_DEFAULTS.ssoSetupWindowMinutes * MS_PER_MINUTE);
+    expect(isSetupWindowOpen(window, new Date(window.endsAt.getTime() - 1))).toBe(true);
+    expect(isSetupWindowOpen(window, window.endsAt)).toBe(false);
+    expect(await mayChangeSignIn(db, null, window, startedAt)).toBe(true);
+    expect(await mayChangeSignIn(db, null, window, window.endsAt)).toBe(false);
   });
 });
 
@@ -409,64 +410,123 @@ describe('the sign-in throttle', () => {
   /**
    * Builds an anonymous caller whose address may change sign-in once per flow.
    *
-   * @returns The caller, in process, on the running server's auth host.
+   * @returns The caller, in process, on the running server's auth instance.
    */
-  const throttled = () => createClient(db, null, { authHost: host, limiter: createRateLimiter({ maxAttempts: 1 }) });
+  const throttled = () => createClient(db, null, { auth, limiter: createRateLimiter({ maxAttempts: 1 }) });
 
   it('refuses pairSso past the budget before anything reaches the provider', async () => {
     const caller = throttled();
     expect((await caller.expectError(PAIR, { url: 'not a url' })).code).toBe(ErrorCode.BadUserInput);
     expect((await caller.expectError(PAIR, { url: dcr.setupUrl() })).code).toBe(ErrorCode.TooManyRequests);
     expect(dcr.registrations).toEqual([]);
-    expect(await readPairedOidc(db)).toBeNull();
+    expect(await offered()).toEqual([]);
   });
 
   it('refuses unpairSso past its own budget', async () => {
     const caller = throttled();
     await caller.expectError(PAIR, { url: 'not a url' });
-    expect((await caller.expectOk(UNPAIR)).unpairSso.source).toBe(SsoSource.None);
-    expect((await caller.expectError(UNPAIR)).code).toBe(ErrorCode.TooManyRequests);
+    expect((await caller.expectError(UNPAIR, { id: 'nothing' })).code).toBe(ErrorCode.NotFound);
+    expect((await caller.expectError(UNPAIR, { id: 'nothing' })).code).toBe(ErrorCode.TooManyRequests);
   });
 });
 
 describe('unpairSso', () => {
   it('deletes the client at the provider with its registration token, and takes the button away', async () => {
-    await ok(PAIR, { url: dcr.setupUrl() });
-    const { unpairSso } = await ok(UNPAIR);
-    expect(unpairSso).toEqual({ source: SsoSource.None, issuer: null, name: null, canPair: true });
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
+    expect((await ok(UNPAIR, { id: NAME })).unpairSso).toEqual({ providers: [] });
     expect(dcr.deletions).toEqual([`Bearer ${REGISTRATION_TOKEN}`]);
-    expect(await readPairedOidc(db)).toBeNull();
     expect(await offered()).toEqual([]);
 
-    const start = locationOf(await fetch(`${appUrl}/sso/${ProviderId.Oidc}`, { redirect: 'manual' }));
+    // A button the login page still showed sends the browser back there, saying the provider is gone.
+    const start = locationOf(await fetch(ssoSignInUrl(NAME), { redirect: 'manual' }));
+    expect(start.pathname).toBe('/login');
     expect(start.searchParams.get('error')).toBe(SsoError.Off);
+  });
+
+  it('removes only the provider it names', async () => {
+    const second = await startFakeDcr();
+    try {
+      await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
+      await ok(PAIR, { url: second.setupUrl(SETUP_TOKEN, 'keycloak') });
+      expect((await ok(UNPAIR, { id: 'keycloak' })).unpairSso).toEqual({ providers: [{ providerId: NAME }] });
+      expect(dcr.deletions).toEqual([]);
+      expect(second.deletions).toHaveLength(1);
+    } finally {
+      await second.close();
+    }
+  });
+
+  it('answers NOT_FOUND for an id no provider has', async () => {
+    expect(await refused(UNPAIR, { id: 'nothing' })).toMatchObject({
+      code: ErrorCode.NotFound,
+      reason: 'NO_SUCH_PROVIDER',
+    });
   });
 
   it('counts a client the provider no longer has (404) as gone', async () => {
     await ok(PAIR, { url: dcr.setupUrl() });
     dcr.deleteStatus = HttpStatus.NotFound;
-    await ok(UNPAIR);
-    expect(await readPairedOidc(db)).toBeNull();
-    expect(logged.filter((line) => line.startsWith('[auth]'))).toEqual([]);
+    await ok(UNPAIR, { id: 'sso' });
+    expect(await offered()).toEqual([]);
+    expect(logged.filter((line) => line.startsWith('[sso]'))).toEqual([]);
   });
 
   it('forgets the pairing even when the provider refuses to delete the client, and warns', async () => {
     await ok(PAIR, { url: dcr.setupUrl() });
     dcr.deleteStatus = HttpStatus.InternalServerError;
-    expect((await ok(UNPAIR)).unpairSso.source).toBe(SsoSource.None);
-    expect(await readPairedOidc(db)).toBeNull();
+    await ok(UNPAIR, { id: 'sso' });
     expect(await offered()).toEqual([]);
-    expect(logged).toContainEqual(expect.stringMatching(/^\[auth\] .*could not confirm its client/));
+    expect(logged).toContainEqual(expect.stringMatching(/^\[sso\] the provider did not delete the client for sso/));
   });
 
-  it('forgets the pairing when the provider cannot be reached at all', async () => {
+  it('is the admin’s once anyone has an account', async () => {
     await ok(PAIR, { url: dcr.setupUrl() });
-    await dcr.close();
-    await ok(UNPAIR);
-    expect(await readPairedOidc(db)).toBeNull();
-    expect(logged).toContainEqual(expect.stringMatching(/^\[auth\] could not reach the OIDC provider/));
-    // afterEach closes it again.
-    dcr = await startFakeDcr();
+    await makeAdmin('admin@example.com');
+    const member = await makeMember('member@example.com');
+    expect((await refused(UNPAIR, { id: 'sso' }, member.token)).code).toBe(ErrorCode.Forbidden);
+    expect(await offered()).toEqual(['sso']);
+  });
+});
+
+describe('beside a provider set in the environment', () => {
+  // As the real instance writes it from OIDC_*, at the first request of an instance that pins it.
+  beforeEach(async () => {
+    await db.insert(ssoProviders).values({
+      providerId: 'oidc',
+      issuer: 'https://env.example.com/oidc',
+      domain: 'env.example.com',
+      name: 'Company SSO',
+      source: 'env',
+      oidcConfig: JSON.stringify({ clientId: 'ravocal', clientSecret: 'secret' }),
+    });
+  });
+
+  it('is listed with its redirect URI, and offered on the login page', async () => {
+    expect((await ok(SETUP)).ssoSetup.providers).toEqual([
+      expect.objectContaining({
+        providerId: 'oidc',
+        name: 'Company SSO',
+        source: SsoSource.Env,
+        redirectUri: `${appUrl}${SSO_CALLBACK_PATH}/oidc`,
+      }),
+    ]);
+    expect((await ok(CONFIG)).authConfig.ssoProviders).toEqual([
+      { providerId: 'oidc', name: 'Company SSO', signInUrl: ssoSignInUrl('oidc') },
+    ]);
+  });
+
+  it('cannot be unpaired from the app', async () => {
+    const admin = await makeAdmin('admin@example.com');
+    expect(await refused(UNPAIR, { id: 'oidc' }, admin.token)).toMatchObject({
+      code: ErrorCode.Forbidden,
+      reason: 'SET_BY_ENVIRONMENT',
+    });
+    expect(await offered()).toEqual(['oidc']);
+  });
+
+  it('leaves room for paired providers beside it, under ids of their own', async () => {
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, 'oidc') });
+    expect((await offered()).sort()).toEqual(['oidc', 'oidc-2']);
   });
 });
 
@@ -477,32 +537,29 @@ describe('the setup token', () => {
     await refused(PAIR, { url: dcr.setupUrl() });
     dcr.claimedIssuer = dcr.issuer;
     await ok(PAIR, { url: dcr.setupUrl() });
-    const [row] = await db.select().from(oidcSettings);
-    expect(JSON.stringify(row)).not.toContain(SETUP_TOKEN);
-
-    dcr.deleteStatus = HttpStatus.InternalServerError;
-    await ok(UNPAIR);
-    // Spent by the first pairing.
-    expect((await refused(PAIR, { url: dcr.setupUrl() })).reason).toBe(PairingFailure.Expired);
+    const rows = await db.select().from(ssoProviders);
+    expect(JSON.stringify(rows)).not.toContain(SETUP_TOKEN);
     // afterEach checks every line logged and every response sent.
     expect(logged.length + responses.length).toBeGreaterThan(0);
   });
 });
 
 /**
- * Walks the browser through a sign-in with the paired provider: the start route, the provider, the callback.
+ * Walks the browser through a sign-in with a paired provider: the start route, the provider, the callback.
  *
+ * @param providerId - The provider.
  * @returns Where the callback sent the browser.
  */
-async function signInWithOidc(): Promise<URL> {
-  const start = await fetch(`${appUrl}/sso/${ProviderId.Oidc}`, { redirect: 'manual' });
+async function signInWithPaired(providerId: string): Promise<URL> {
+  const start = await fetch(ssoSignInUrl(providerId), { redirect: 'manual' });
   const authorizeUrl = locationOf(start).toString();
   const redirectUri = new URL(authorizeUrl).searchParams.get('redirect_uri') ?? '';
-  expect(redirectUri).toBe(`${appUrl}/api/auth/callback/${ProviderId.Oidc}`);
+  expect(redirectUri).toBe(`${appUrl}${SSO_CALLBACK_PATH}/${providerId}`);
   const { code, state } = dcr.oidc.authorize(authorizeUrl);
   const back = new URL(redirectUri);
   back.searchParams.set('code', code);
   back.searchParams.set('state', state);
+  back.searchParams.set('iss', dcr.issuer);
   return locationOf(await fetch(back, { redirect: 'manual', headers: { cookie: cookiesFrom(start) } }));
 }
 
@@ -529,15 +586,16 @@ async function providersOf(userId: string): Promise<string[]> {
   return rows.map((row: { providerId: string }) => row.providerId);
 }
 
-describe('signing in with the paired provider', () => {
+describe('signing in with a paired provider', () => {
   it('lands on /auth/sso with a one-time token that verifyOneTimeToken swaps for a session', async () => {
-    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, 'heautou') });
-    const session = await verified(await signInWithOidc());
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
+    const session = await verified(await signInWithPaired(NAME));
     const { getSession } = await ok(ME, {}, session.token);
     expect(getSession.user).toEqual({ id: session.userId, email: 'ada@example.com', name: 'Ada' });
-    expect(await providersOf(session.userId)).toEqual([ProviderId.Oidc]);
-    // The instance's first account, so its admin, who can now disconnect it.
-    expect((await ok(SETUP, {}, session.token)).ssoSetup).toMatchObject({ canPair: true, issuer: dcr.issuer });
+    expect(await providersOf(session.userId)).toEqual([NAME]);
+    // The instance's first account, so its admin, who can now unpair it.
+    expect(await isAdmin(db, session.userId)).toBe(true);
+    expect((await ok(SETUP, {}, session.token)).ssoSetup).toMatchObject({ canPair: true, setupWindowEndsAt: null });
   });
 
   it.each([
@@ -545,16 +603,16 @@ describe('signing in with the paired provider', () => {
     ["the address's local part", {}, 'ada'],
   ])('names a reader the provider gives no name by %s', async (_by, claims, name) => {
     dcr.oidc.profile = { sub: 'o-ada', email: 'ada@example.com', email_verified: true, ...claims };
-    await ok(PAIR, { url: dcr.setupUrl() });
-    const session = await verified(await signInWithOidc());
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
+    const session = await verified(await signInWithPaired(NAME));
     expect((await ok(ME, {}, session.token)).getSession.user.name).toBe(name);
   });
 
   it('signs in to the account that has the address when the provider checked it', async () => {
     const admin = await makeAdmin('ada@example.com');
-    await ok(PAIR, { url: dcr.setupUrl() }, admin.token);
-    expect((await verified(await signInWithOidc())).userId).toBe(admin.id);
-    expect(await providersOf(admin.id)).toEqual([ProviderId.Oidc]);
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) }, admin.token);
+    expect((await verified(await signInWithPaired(NAME))).userId).toBe(admin.id);
+    expect(await providersOf(admin.id)).toEqual([NAME]);
   });
 
   it.each([
@@ -562,36 +620,26 @@ describe('signing in with the paired provider', () => {
     ['does not say', {}],
   ])('refuses an address an account already has when the provider %s', async (_says, claims) => {
     const admin = await makeAdmin('ada@example.com');
-    await ok(PAIR, { url: dcr.setupUrl() }, admin.token);
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) }, admin.token);
     dcr.oidc.profile = { sub: 'o-mallory', email: 'ada@example.com', name: 'Mallory', ...claims };
-    const location = await signInWithOidc();
+    const location = await signInWithPaired(NAME);
     expect(location.pathname).toBe('/login');
-    expect(location.searchParams.get('error')).toBe('account_not_linked');
-    expect(location.searchParams.get('provider')).toBe(ProviderId.Oidc);
+    // @better-auth/sso's wording of better-auth's account_not_linked; the login page knows both.
+    expect(location.searchParams.get('error')).toBe('account not linked');
     expect(await providersOf(admin.id)).toEqual([]);
   });
 
   it('signs in as a client the provider registered to send its secret in the form', async () => {
     dcr.authMethod = 'client_secret_post';
-    await ok(PAIR, { url: dcr.setupUrl() });
-    expect((await readPairedOidc(db))?.clientAuth).toBe('client_secret_post');
-    const session = await verified(await signInWithOidc());
-    expect(await providersOf(session.userId)).toEqual([ProviderId.Oidc]);
-  });
-
-  it('sends a reader whose id token has no address back to the login page', async () => {
-    await ok(PAIR, { url: dcr.setupUrl() });
-    dcr.oidc.profile = { sub: 'o-nomail', name: 'No Mail' };
-    const location = await signInWithOidc();
-    expect(location.pathname).toBe('/login');
-    expect(location.searchParams.get('error')).toBe('email_not_found');
-    expect(await db.select().from(users)).toEqual([]);
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
+    const session = await verified(await signInWithPaired(NAME));
+    expect(await providersOf(session.userId)).toEqual([NAME]);
   });
 
   it('makes an account with the address not yet confirmed when the provider did not check a new address', async () => {
-    await ok(PAIR, { url: dcr.setupUrl() });
+    await ok(PAIR, { url: dcr.setupUrl(SETUP_TOKEN, NAME) });
     dcr.oidc.profile = { sub: 'o-ada', email: 'ada@example.com', name: 'Ada', email_verified: false };
-    const session = await verified(await signInWithOidc());
+    const session = await verified(await signInWithPaired(NAME));
     const [user] = await db.select().from(users).where(eq(users.id, session.userId));
     expect(user).toMatchObject({ email: 'ada@example.com', emailVerified: false });
   });

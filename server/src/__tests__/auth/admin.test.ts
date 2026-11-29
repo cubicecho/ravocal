@@ -9,14 +9,13 @@ import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claimFirstAdmin, hasUsers, isAdmin } from '../../auth/admin.ts';
-import { createAuthHost } from '../../auth/auth-host.ts';
 import {
   closeTestDb,
   createClient,
+  createTestAuth,
   createTestDb,
   createUser,
   resetTestDb,
-  TEST_SECRET,
   type TestDb,
 } from '../helpers.ts';
 
@@ -61,8 +60,9 @@ describe('the first account', () => {
    */
   async function signUp(email: string): Promise<string> {
     vi.stubEnv('SECURE_LOCAL_NET', 'true');
-    const authHost = await createAuthHost(db, { secret: TEST_SECRET });
-    const { signInMagicLink } = await createClient(db, null, { authHost }).expectOk(SIGN_IN, { email });
+    const { signInMagicLink } = await createClient(db, null, { auth: createTestAuth(db).auth }).expectOk(SIGN_IN, {
+      email,
+    });
     return signInMagicLink.userId;
   }
 

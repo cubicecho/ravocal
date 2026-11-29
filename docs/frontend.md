@@ -23,34 +23,41 @@ with. Under `SECURE_LOCAL_NET` `signInMagicLink` answers with the token itself, 
 signs straight in. With neither SMTP nor `SECURE_LOCAL_NET` the page says sign-in is not set up
 instead of offering a form. A `TOO_MANY_REQUESTS` refusal is shown as its own callout.
 
-Google and Facebook: `/login` shows a "Continue with <name>" `Button` per entry in
-`authConfig.providers`, its `linkSlot` a plain `<a href={signInUrl}>`: a full page load out to the
-provider, not a fetch. The server's callback lands on `/auth/sso?token=…`, which calls
-`verifyOneTimeToken` once (the same ref guard), stores the token and goes on with
+Providers: `/login` shows a "Continue with <name>" `Button` per entry in `authConfig.providers`
+(Google and Facebook) and then `authConfig.ssoProviders` (the OIDC providers), its `linkSlot` a plain
+`<a href={signInUrl}>`: a full page load out to the provider, not a fetch. The server's callback lands on
+`/auth/sso?token=…`, which calls `verifyOneTimeToken` once (the same ref guard), stores the token and goes on with
 `takeAfterSignIn`; a failure says a sign-in has to be finished within a few minutes and only once.
-A refusal comes back as `/login?error=<code>&provider=<id>`, and `lib/provider-errors.ts`
-(`describeProviderError`) says what each code means, naming the provider. "Sign-in is not set up"
+A refusal comes back as `/login?error=<code>&provider=<id>` (an OIDC provider's without `provider`, and its
+`account not linked` in sso's wording), and `lib/provider-errors.ts` (`describeProviderError`) says what each
+code means, naming the provider. "Sign-in is not set up"
 shows only with no links, no `SECURE_LOCAL_NET` and no provider.
 
-Setting sign-in up: `/login` also reads `ssoSetup`. On an instance with no accounts and nothing paired
-(`canPair`, source `NONE`) it offers "Set up sign-in", which swaps the card for
+Setting sign-in up: `/login` also reads `ssoSetup`. On an instance with no accounts (`setupWindowEndsAt` set)
+and the setup window open (`canPair`) it says until when, and offers "Set up sign-in", which swaps the card for
 `components/domain/sso/pair-sso-form.tsx`: paste the setup URL, `pairSso`, and back on the sign-in card the
 "Continue with <name>" button is there (`AuthConfig` and `SsoSetup` are refetched by name), with a note that the
-first account becomes the admin. `lib/sso.ts` holds the documents and `describePairingError`, which heads each
-`extensions.reason` (`BAD_URL`, `EXPIRED`, …) with its own title over the server's sentence.
+first account becomes the admin. Once the window has closed it says when, and that a restart opens it again, or
+that signing in by email link and pairing from Settings works too. `lib/sso.ts` holds the documents,
+`setupWindowNote`, `newlyPaired` and `describePairingError`, which heads each `extensions.reason` (`BAD_URL`,
+`EXPIRED`, `TOO_MANY_PROVIDERS`, `SETUP_WINDOW_CLOSED`, …) with its own title over the server's sentence; they are
+tested in `lib/sso.test.ts`.
 
 Settings (`/settings`, the Settings button on `/groups`): "Profile" (`components/domain/profile-form.tsx`) edits the
 reader's display name with `updateUser`, and re-reads `getSession`. "Connected accounts" lists the email link
-and each provider with `SettingRow`s. Connect calls `linkSocialAccount(provider)` and follows the
-URL it answers with; the provider sends the reader back to `/settings?connected=<id>` or
+and each provider with `SettingRow`s: Google and Facebook, then each OIDC provider. Connect (Google and Facebook
+only) calls `linkSocialAccount(provider)` and follows the URL it answers with; an OIDC provider that is not
+connected says to sign in with it using the reader's address, since `@better-auth/sso` can't link one to a
+signed-in reader; the provider sends the reader back to `/settings?connected=<id>` or
 `?error=<code>&provider=<id>`. Disconnect is a `ConfirmButton` calling `unlinkAccount`, held back
 (with the reason as its hint) when it is the last way to sign in: no other provider connected and
 no confirmed address for a link. The server enforces the same rule.
 
 "Single sign-on" (`components/domain/sso/sso-settings.tsx`) shows only to the admin: the Settings query
-reads `users(where: { isAdmin: { eq: true } })` and looks for the reader's own id. It shows the paired
-provider and its issuer with a Disconnect `ConfirmButton` (`unpairSso`), or the setup URL form, or, when
-`OIDC_ISSUER` sets it, that the server's environment does, with the redirect URI to register.
+reads `users(where: { isAdmin: { eq: true } })` and looks for the reader's own id. It lists every
+OIDC provider: a paired one with its issuer and an Unpair `ConfirmButton` (`unpairSso(providerId)`), the
+environment's (`OIDC_ISSUER`) as set there, with the redirect URI to register; then the setup URL form to pair
+another, until `maxProviders` are paired.
 
 Auth guard: the root route's `beforeLoad` (`app/src/routes/__root.tsx`) redirects a signed-out
 reader to `/login`, except on `PUBLIC_PATHS` (`/login`, `/auth/verify` and `/auth/sso`). It first remembers where

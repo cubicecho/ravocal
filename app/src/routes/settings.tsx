@@ -40,6 +40,10 @@ const SETTINGS = graphql(`
         id
         name
       }
+      ssoProviders {
+        providerId
+        name
+      }
     }
     getSession {
       user {
@@ -79,6 +83,7 @@ const UNLINK_ACCOUNT = graphql(`
 
 type Settings = SettingsQuery;
 type Provider = Settings['authConfig']['providers'][number];
+type SsoProvider = Settings['authConfig']['ssoProviders'][number];
 
 /**
  * Whether the reader could sign in by email: anyone can under SECURE_LOCAL_NET, and otherwise a confirmed address
@@ -197,6 +202,58 @@ function ProviderRow({ provider, accountId, isLastWay, busy, connecting, onConne
   );
 }
 
+/** What one OIDC provider's row needs from the page. */
+interface SsoProviderRowProps {
+  provider: SsoProvider;
+  /** The connected account's id, or undefined when this provider is not connected. */
+  accountId: string | undefined;
+  /** Whether disconnecting it would leave the reader no way to sign in. */
+  isLastWay: boolean;
+  /** Whether a connect or a disconnect is running, for any provider. */
+  busy: boolean;
+  onDisconnect: (accountId: string) => void;
+}
+
+/**
+ * One of the instance's OIDC providers. It can't be connected from here (@better-auth/sso has no way to link a provider
+ * to a signed-in reader): signing in with it, with the reader's address, is what connects it. A connected one can be
+ * disconnected.
+ *
+ * @param props - The provider, its account, and what the button does.
+ * @returns The row.
+ */
+function SsoProviderRow({ provider, accountId, isLastWay, busy, onDisconnect }: SsoProviderRowProps) {
+  if (accountId === undefined) {
+    return (
+      <SettingRow
+        title={provider.name}
+        description={`Not connected. Sign out, then continue with ${provider.name} using this address, to connect it.`}
+        actionSlot={<Badge variant="outline">Not connected</Badge>}
+      />
+    );
+  }
+  return (
+    <SettingRow
+      title={provider.name}
+      description={`Connected. You can sign in with ${provider.name}.`}
+      actionSlot={
+        <ConfirmButton
+          size="sm"
+          disabled={busy || isLastWay}
+          hint={
+            isLastWay ? 'This is your only way to sign in. Confirm your email with a sign-in link first.' : undefined
+          }
+          title={`Disconnect ${provider.name}?`}
+          description={`You won't be able to sign in with ${provider.name} until you sign in with it again.`}
+          confirmLabel="Disconnect"
+          onConfirm={() => onDisconnect(accountId)}
+          content="Disconnect"
+        />
+      }
+    />
+  );
+}
+
 /**
  * What came back from a provider, or from the last change: a connection made, or why one failed.
  *
@@ -250,9 +307,12 @@ function SettingsPage() {
   });
 
   const providers = settings?.authConfig.providers ?? [];
+  const ssoProviders = settings?.authConfig.ssoProviders ?? [];
   const accounts = settings?.listUserAccounts ?? [];
-  const accountOf = (provider: Provider) => accounts.find((account) => account.providerId === provider.id)?.id;
-  const connectedCount = providers.filter((provider) => accountOf(provider) !== undefined).length;
+  const accountFor = (providerId: string) => accounts.find((account) => account.providerId === providerId)?.id;
+  const accountOf = (provider: Provider) => accountFor(provider.id);
+  const offeredIds = [...providers.map((provider) => provider.id), ...ssoProviders.map((each) => each.providerId)];
+  const connectedCount = offeredIds.filter((id) => accountFor(id) !== undefined).length;
   // Disconnecting the only provider connected leaves the email way in, if it works.
   const isLastWay = settings !== undefined && connectedCount === 1 && emailSignsIn(settings) === false;
   // Once the link has its URL the page is on its way to the provider.
@@ -324,6 +384,16 @@ function SettingsPage() {
                         setPending(chosen.id);
                         void linkSocialAccount({ variables: { provider: chosen.id } });
                       }}
+                      onDisconnect={(accountId) => void unlinkAccount({ variables: { accountId } })}
+                    />
+                  ))}
+                  {ssoProviders.map((provider) => (
+                    <SsoProviderRow
+                      key={provider.providerId}
+                      provider={provider}
+                      accountId={accountFor(provider.providerId)}
+                      isLastWay={isLastWay}
+                      busy={busy}
                       onDisconnect={(accountId) => void unlinkAccount({ variables: { accountId } })}
                     />
                   ))}

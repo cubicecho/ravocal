@@ -38,6 +38,17 @@ export const conflict = withCode(ErrorCode.Conflict);
 export const tooComplex = withCode(ErrorCode.QueryTooComplex);
 
 /**
+ * Builds a refusal that says more than its code: why, for a client that says what to do next.
+ *
+ * @param message - Client-readable message.
+ * @param code - The `extensions.code` value.
+ * @param extensions - The rest of `extensions`, such as a `reason`.
+ * @returns The error, for the caller to throw.
+ */
+export const refusal = (message: string, code: ErrorCode, extensions: Record<string, unknown>): GraphQLError =>
+  new GraphQLError(message, { extensions: { ...extensions, code } });
+
+/**
  * Builds the rate-limit refusal.
  *
  * @param message - Client-readable message.

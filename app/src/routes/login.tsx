@@ -15,7 +15,7 @@ import { HOME_PATH, isSignedIn, storeToken, takeAfterSignIn } from '@/lib/auth';
 import { ErrorCode, hasErrorCode } from '@/lib/error-codes';
 import { describeError } from '@/lib/error-message';
 import { describeProviderError } from '@/lib/provider-errors';
-import { SSO_SETUP, SsoSource } from '@/lib/sso';
+import { SSO_SETUP, setupWindowNote } from '@/lib/sso';
 
 /** What a provider's sign-in comes back with when it failed: better-auth's code, and which provider it was. */
 const searchSchema = z.object({ error: z.string().optional(), provider: z.string().optional() });
@@ -40,6 +40,11 @@ const AUTH_CONFIG = graphql(`
         name
         signInUrl
       }
+      ssoProviders {
+        providerId
+        name
+        signInUrl
+      }
     }
   }
 `);
@@ -53,7 +58,31 @@ const SIGN_IN_MAGIC_LINK = graphql(`
   }
 `);
 
-type Provider = AuthConfigQuery['authConfig']['providers'][number];
+type AuthConfig = AuthConfigQuery['authConfig'];
+
+/** A button on the page: Google or Facebook, or one of the instance's OIDC providers. */
+interface Provider {
+  /** Its id, which `?provider=` names when a Google or Facebook sign-in comes back refused. */
+  id: string;
+  name: string;
+  signInUrl: string;
+}
+
+/**
+ * Lists every provider the page has a button for: Google and Facebook first, then the OIDC providers.
+ *
+ * @param config - What the server offers.
+ * @returns The buttons' providers, in order.
+ */
+function providersOf(config: AuthConfig | undefined): Provider[] {
+  const social = config?.providers ?? [];
+  const oidc = (config?.ssoProviders ?? []).map(({ providerId, name, signInUrl }) => ({
+    id: providerId,
+    name,
+    signInUrl,
+  }));
+  return [...social, ...oidc];
+}
 
 /** What setting sign-in up changes on this page, asked again by name. */
 const SETUP_REFETCH = ['SsoSetup', 'AuthConfig'];
@@ -65,7 +94,15 @@ const SETUP_REFETCH = ['SsoSetup', 'AuthConfig'];
  * @param props - What to do once paired, and how to go back.
  * @returns The page.
  */
-function SetUpSignIn({ onPaired, onBack }: { onPaired: (name: string) => void; onBack: () => void }) {
+function SetUpSignIn({
+  knownProviderIds,
+  onPaired,
+  onBack,
+}: {
+  knownProviderIds: readonly string[];
+  onPaired: (name: string) => void;
+  onBack: () => void;
+}) {
   return (
     <CenteredCardLayout
       title="Set up sign-in"
@@ -74,6 +111,7 @@ function SetUpSignIn({ onPaired, onBack }: { onPaired: (name: string) => void; o
       contentSlot={
         <PairSsoForm
           refetchQueries={SETUP_REFETCH}
+          knownProviderIds={knownProviderIds}
           onPaired={onPaired}
           secondaryActionSlot={<Button variant="outline" onClick={onBack} content="Back" />}
         />
@@ -83,19 +121,34 @@ function SetUpSignIn({ onPaired, onBack }: { onPaired: (name: string) => void; o
 }
 
 /**
- * Offers a new instance's first visitor to set sign-in up with a provider.
+ * What a new instance's first visitor is told about setting sign-in up: until when they can, with the button that
+ * starts it, or that the time has passed and how to open it again.
  *
- * @param props - What the button does.
- * @returns The callout.
+ * @param props - The setup window, and what the button does.
+ * @returns The callout, or nothing once anyone has an account.
  */
-function SetUpOffer({ onSetUp }: { onSetUp: () => void }) {
-  return (
+function SetUpOffer({
+  endsAt,
+  canPair,
+  onSetUp,
+}: {
+  endsAt: string | null | undefined;
+  canPair: boolean;
+  onSetUp: () => void;
+}) {
+  const note = setupWindowNote(endsAt, canPair);
+  if (note === null) {
+    return null;
+  }
+  return note.isOpen ? (
     <Alert
       variant="info"
       title="New instance"
-      description="Nobody has an account yet. Set sign-in up with a provider by pasting the setup URL it gave you."
+      description={note.description}
       actionSlot={<Button variant="outline" size="sm" onClick={onSetUp} content="Set up sign-in" />}
     />
+  ) : (
+    <Alert variant="warning" title="New instance" description={note.description} />
   );
 }
 
@@ -169,11 +222,14 @@ function LoginPage() {
   const isLocalNet = config?.secureLocalNet === true;
   // While the server has not answered, the email form shows, as it does on most instances.
   const hasEmail = config === undefined || isLocalNet || config.magicLink;
-  const providers = config?.providers ?? [];
-  // A brand-new instance with nothing paired: whoever opens it first may pair a provider (server/src/sso).
+  const providers = providersOf(config);
+  // A brand-new instance, nobody signed in yet: whoever opens it within the setup window may pair a provider
+  // (server/src/sso). `setupWindowEndsAt` is null once anyone has an account.
   const setup = useQuery(SSO_SETUP).data?.ssoSetup;
-  const canSetUp = setup?.canPair === true && setup.source === SsoSource.None;
+  const isNew = setup !== undefined && setup.setupWindowEndsAt !== null;
+  const canSetUp = isNew && setup.canPair;
   const [settingUp, setSettingUp] = useState(false);
+  const offer = <SetUpOffer endsAt={setup?.setupWindowEndsAt} canPair={canSetUp} onSetUp={() => setSettingUp(true)} />;
   // The provider just paired here, whose button is now on the page.
   const [pairedName, setPairedName] = useState<string | null>(null);
   const [signInMagicLink, { error }] = useMutation(SIGN_IN_MAGIC_LINK, {
@@ -212,6 +268,7 @@ function LoginPage() {
   if (settingUp && canSetUp) {
     return (
       <SetUpSignIn
+        knownProviderIds={setup?.providers.map((provider) => provider.providerId) ?? []}
         onBack={() => setSettingUp(false)}
         onPaired={(name) => {
           setPairedName(name);
@@ -234,7 +291,7 @@ function LoginPage() {
               title="Sign-in is not set up"
               description="This instance cannot email sign-in links and offers no provider to sign in with. Whoever runs it needs to set SMTP_URL, a Google or Facebook client, an OIDC provider, or SECURE_LOCAL_NET=true on a private network."
             />
-            {canSetUp && <SetUpOffer onSetUp={() => setSettingUp(true)} />}
+            {offer}
           </div>
         }
       />
@@ -298,7 +355,7 @@ function LoginPage() {
               <SignInError error={error} />
             </>
           )}
-          {canSetUp && <SetUpOffer onSetUp={() => setSettingUp(true)} />}
+          {offer}
         </div>
       }
       footerActionsSlot={

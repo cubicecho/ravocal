@@ -2,12 +2,14 @@ import { useMutation } from '@apollo/client';
 import type { ReactNode } from 'react';
 import { InputField, useAppForm } from '@/components/app-form';
 import { Alert } from '@/components/ui/alert';
-import { describePairingError, PAIR_SSO, UNNAMED_PROVIDER } from '@/lib/sso';
+import { describePairingError, newlyPaired, PAIR_SSO } from '@/lib/sso';
 
 /** What the form needs from the page it is on. */
 interface PairSsoFormProps {
   /** The queries to ask again once a provider is paired, by name: whichever of them the page shows. */
   refetchQueries: readonly string[];
+  /** The ids of the providers there are already, so the one this adds can be named. */
+  knownProviderIds: readonly string[];
   /** Called with the provider's name once it is paired. */
   onPaired?: ((name: string) => void) | undefined;
   /** Beside the Connect button, before it: a way back. */
@@ -15,13 +17,13 @@ interface PairSsoFormProps {
 }
 
 /**
- * The paste-and-connect form: a setup URL in, a provider paired out. The server decides who may pair; this only asks,
- * and says why it was refused.
+ * The paste-and-connect form: a setup URL in, a provider paired out, beside any already there. The server decides who
+ * may pair; this only asks, and says why it was refused.
  *
  * @param props - What to ask again, and what to do once paired.
  * @returns The form.
  */
-export function PairSsoForm({ refetchQueries, onPaired, secondaryActionSlot }: PairSsoFormProps) {
+export function PairSsoForm({ refetchQueries, knownProviderIds, onPaired, secondaryActionSlot }: PairSsoFormProps) {
   const [pairSso, { error }] = useMutation(PAIR_SSO, {
     refetchQueries: [...refetchQueries],
     awaitRefetchQueries: true,
@@ -36,7 +38,7 @@ export function PairSsoForm({ refetchQueries, onPaired, secondaryActionSlot }: P
       const paired = res.data?.pairSso;
       if (paired) {
         formApi.reset();
-        onPaired?.(paired.name ?? UNNAMED_PROVIDER);
+        onPaired?.(newlyPaired(knownProviderIds, paired.providers) ?? 'The provider');
       }
     },
   });

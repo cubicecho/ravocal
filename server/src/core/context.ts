@@ -1,5 +1,4 @@
 import type { DB } from '@cubicecho/ravocal-db';
-import type { AuthHost } from '../auth/auth-host.ts';
 import type { Auth } from '../auth/better-auth.ts';
 import type { Mailer } from '../auth/email.ts';
 import type { RateLimiter } from '../auth/rate-limit.ts';
@@ -11,10 +10,11 @@ export const UNKNOWN_IP = 'unknown';
 /** Per-request GraphQL context. */
 export interface Context {
   db: DB;
-  /** The better-auth instance serving this request, `authHost.current()`; the auth operations call `auth.api.*`. */
+  /**
+   * The better-auth instance, built once at boot; the auth operations call `auth.api.*`. `auth.providers` is Google and
+   * Facebook as set up, and `auth.setupWindow` the window a new instance may be set up in.
+   */
   auth: Auth;
-  /** Where the auth instance comes from, and which providers it offers. */
-  authHost: AuthHost;
   /** Sign-in throttle; every sign-in operation calls it first (auth/throttle.ts). */
   limiter: RateLimiter;
   /** Sends the invite and vote emails, once the write they announce has committed. */

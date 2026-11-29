@@ -4,6 +4,7 @@ export * from './models/group-members.ts';
 export * from './models/groups.ts';
 export * from './models/oidc-settings.ts';
 export * from './models/sessions.ts';
+export * from './models/sso-providers.ts';
 export * from './models/time-blocks.ts';
 export * from './models/users.ts';
 export * from './models/verifications.ts';

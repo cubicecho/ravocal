@@ -48,8 +48,8 @@ its default and what it does is in [`.env.example`](.env.example). What an insta
 | `SECURE_LOCAL_NET`                                    | `false`                             | Sign in with an address alone. Private networks only.                                                                |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`            | unset                               | Sign in with Google. Both or neither.                                                                                |
 | `FACEBOOK_CLIENT_ID`, `FACEBOOK_CLIENT_SECRET`        | unset                               | Sign in with Facebook. Both or neither.                                                                              |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID`                       | unset                               | Sign in with your own OpenID Connect provider. Both or neither; or pair one from the app instead.                    |
-| `OIDC_CLIENT_SECRET`, `OIDC_CLIENT_AUTH`, `OIDC_NAME` | unset, `client_secret_basic`, `SSO` | That provider's secret (unset for a public client), how it is sent, and the button's label.                          |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`                       | unset                               | Sign in with your own OpenID Connect provider. Both or neither; or pair providers from the app, or both.             |
+| `OIDC_CLIENT_SECRET`, `OIDC_CLIENT_AUTH`, `OIDC_NAME` | unset, `client_secret_basic`, `SSO` | That provider's secret (required with `OIDC_ISSUER`), how it is sent, and the button's label.                        |
 | `SERVER_URL`                                          | `APP_URL`                           | Where a browser reaches the server, if not at `APP_URL`.                                                             |
 | `TRUST_PROXY`                                         | `false`                             | `1` behind one reverse proxy, so sign-in is rate-limited per visitor, not per proxy.                                 |
 | `PORT`                                                | `3001`                              | The host port the app is published on.                                                                               |
@@ -85,20 +85,30 @@ in until a provider is paired from the login page.
   A Google sign-in reaches the account that has its address only when Google says it checked the address. Facebook
   never says so, so a Facebook sign-in whose address already has an account is refused, and the reader signs in by
   email and connects Facebook in Settings.
-- **Your own OpenID Connect provider** (heautou, Keycloak, Authentik, …), as a "Continue with <name>" button. Two ways:
-  - **Pair it from the app.** If the provider supports Dynamic Client Registration, its admin makes a setup URL for
-    Ravocal (`<issuer>#setup=<token>&name=<label>`). On a brand-new instance, the login page offers "Set up sign-in":
-    paste the URL, and the button appears. Afterwards only the admin can change it, under Settings, "Single sign-on".
-    The admin is the first account ever made (on an instance that had accounts before, the oldest one). The setup
-    URL works once, and Ravocal never stores or logs its token. In production it must be `https://`, unless the
-    provider is on the same machine or a private network.
-  - **Set it in the environment.** Register a client with redirect URI `<SERVER_URL>/api/auth/callback/oidc`, then set
-    `OIDC_ISSUER` and `OIDC_CLIENT_ID` (and `OIDC_CLIENT_SECRET` for a confidential client). This wins over any
-    pairing, and the app cannot change it. In production the server refuses to start with an `http://` issuer on a
-    public host.
+- **Your own OpenID Connect providers** (heautou, Keycloak, Authentik, …), each a "Continue with <name>" button. Two
+  ways, which work together:
+  - **Pair them from the app.** If a provider supports Dynamic Client Registration, its admin makes a setup URL for
+    Ravocal (`<issuer>#setup=<token>&name=<label>`). On a brand-new instance, the login page offers "Set up sign-in"
+    for the first 15 minutes after the server starts: paste the URL, and the button appears. Past that, restart the
+    server to open it again, or sign in by email link and pair from Settings. Once anyone has an account, only the
+    admin can pair or unpair, under Settings, "Single sign-on", up to five providers. The admin is the first account
+    ever made (on an instance that had accounts before, the oldest one). The setup URL works once, and Ravocal never
+    stores or logs its token. In production it must be `https://`, unless the provider is on the same machine or a
+    private network.
+  - **Set one in the environment.** Register a confidential client with redirect URI
+    `<SERVER_URL>/api/auth/sso/callback/oidc` (the server prints it at boot), then set `OIDC_ISSUER`,
+    `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. It is offered beside any paired ones, and the app cannot change it.
+    The server refuses to start without the secret (public clients are not supported), and in production with an
+    `http://` issuer on a public host.
 
   As with Google, a sign-in reaches the account that has its address only when the provider's `email_verified` claim
-  says it checked the address.
+  says it checked the address. An OIDC provider can't be connected from Settings: signing in through it with your
+  address is what connects it.
+
+  **Upgrading from 1.x with `OIDC_ISSUER` set:** register the new redirect URI,
+  `<SERVER_URL>/api/auth/sso/callback/oidc`, at your provider in place of `<SERVER_URL>/api/auth/callback/oidc`, and
+  set `OIDC_CLIENT_SECRET` if you had none. A provider paired from the app moves over by itself at the first start
+  (the log says so under `[sso]`); one paired as a public client, with no secret, has to be paired again.
 
 ## Development
 

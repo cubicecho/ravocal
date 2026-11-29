@@ -11,8 +11,8 @@ import {
 
 // A stand-in for a provider that does OAuth 2.0 Dynamic Client Registration (heautou, or any other), on a loopback
 // port: a discovery document naming a registration endpoint, registration on an initial access token (RFC 7591),
-// deleting the client on its registration access token (RFC 7592), and, once a client is registered, the same OpenID
-// Connect sign-in as the Google stand-in (http/fixtures/oidc-issuer.ts).
+// reading, updating and deleting the client on its registration access token (RFC 7592), and, once a client is
+// registered, the same OpenID Connect sign-in as the Google stand-in (http/fixtures/oidc-issuer.ts).
 
 /** The initial access token the provider hands out in its setup URL. */
 export const SETUP_TOKEN = 'iat-good-0123456789';
@@ -55,6 +55,14 @@ export interface FakeDcr {
   redirected: Registration[];
   /** The `Authorization` header of every request to delete the client. */
   deletions: (string | undefined)[];
+  /** The redirect URIs the registered client has: what it registered with, or was moved to (RFC 7592). */
+  redirectUris: string[];
+  /**
+   * Plays a client registered before the test began, as an instance paired the old way has: the setup token is spent.
+   *
+   * @param redirectUris - The redirect URIs it was registered with.
+   */
+  registerExisting(redirectUris: string[]): void;
   /** The sign-in half: who signs in next, and the browser's step at the authorize page. */
   oidc: OidcIssuer;
   /**
@@ -113,6 +121,11 @@ export async function startFakeDcr(
     registrations: [],
     redirected: [],
     deletions: [],
+    redirectUris: [],
+    registerExisting(redirectUris) {
+      client = { ...REGISTERED, method: fake.authMethod };
+      fake.redirectUris = redirectUris;
+    },
     oidc,
     setupUrl(token = SETUP_TOKEN, name) {
       const params = new URLSearchParams({ setup: token, ...(name === undefined ? {} : { name }) });
@@ -149,6 +162,7 @@ export async function startFakeDcr(
       return;
     }
     client = { ...REGISTERED, method: fake.authMethod };
+    fake.redirectUris = Array.isArray(req.body.redirect_uris) ? req.body.redirect_uris : [];
     res.status(Status.Created).json({
       ...req.body,
       token_endpoint_auth_method: fake.authMethod,
@@ -162,6 +176,44 @@ export async function startFakeDcr(
     fake.redirected.push({ body: req.body, authorization: req.headers.authorization });
     client = { ...REGISTERED };
     res.status(Status.Created).json({ ...req.body, client_id: REGISTERED.clientId });
+  });
+  /**
+   * Whether a request to manage the client carries its registration access token, and the client is still there.
+   *
+   * @param authorization - The request's `Authorization` header.
+   * @returns true when it may read or change the client.
+   */
+  const mayManage = (authorization: string | undefined) =>
+    client !== undefined && authorization === `Bearer ${REGISTRATION_TOKEN}`;
+  /**
+   * The client's metadata, as RFC 7592 reads it back.
+   *
+   * @returns The metadata.
+   */
+  const metadata = () => ({
+    client_id: REGISTERED.clientId,
+    client_secret: REGISTERED.clientSecret,
+    redirect_uris: fake.redirectUris,
+    token_endpoint_auth_method: fake.authMethod,
+    grant_types: ['authorization_code'],
+    response_types: ['code'],
+    registration_access_token: REGISTRATION_TOKEN,
+    registration_client_uri: `${issuer}/register/${REGISTERED.clientId}`,
+  });
+  app.get(`/oidc/register/${REGISTERED.clientId}`, (req, res) => {
+    if (mayManage(req.headers.authorization) === false) {
+      res.status(Status.Unauthorized).json({ error: 'invalid_token' });
+      return;
+    }
+    res.json(metadata());
+  });
+  app.put(`/oidc/register/${REGISTERED.clientId}`, express.json(), (req, res) => {
+    if (mayManage(req.headers.authorization) === false) {
+      res.status(Status.Unauthorized).json({ error: 'invalid_token' });
+      return;
+    }
+    fake.redirectUris = Array.isArray(req.body.redirect_uris) ? req.body.redirect_uris : [];
+    res.json(metadata());
   });
   app.delete(`/oidc/register/${REGISTERED.clientId}`, (req, res) => {
     fake.deletions.push(req.headers.authorization);

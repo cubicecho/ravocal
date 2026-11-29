@@ -6,12 +6,14 @@ import {
   type OperationOptions,
 } from '@cubicecho/graphql-better-auth';
 import type { DB } from '@cubicecho/ravocal-db';
+import { isAPIError } from 'better-auth/api';
 import { GraphQLError, type GraphQLSchema } from 'graphql';
 import { z } from 'zod';
 import { appUrl, secureLocalNet } from '../core/config.ts';
 import type { Context } from '../core/context.ts';
 import { badInput, notFound, requireAuth } from '../core/errors.ts';
 import { parseOrThrow } from '../core/validation.ts';
+import { listOidcProviders } from '../sso/resolvers.ts';
 import { createAuth, nonSessionCookies, sendsMagicLinks, sessionUserId } from './better-auth.ts';
 import { AuthFlow, throttle } from './throttle.ts';
 
@@ -192,14 +194,30 @@ const signOut: OperationOptions<Context> = {
 /**
  * Spends the one-time token a provider's callback put on `/auth/sso` for the session it stands for. Expired, spent and
  * unknown tokens answer the same.
+ *
+ * @remarks
+ * Two kinds of token land there: better-auth's one-time-token plugin's, minted by http/sso.ts at the end of a Google
+ * or Facebook sign-in, and the pairing plugin's, minted at the end of an OIDC one. They are kept apart in the
+ * verification table, so a token of one kind is simply unknown to the other, and this tries both.
  */
 const verifyOneTimeToken: OperationOptions<Context> = {
   result: () => SESSION_RESULT,
   around: async (call, next) => {
     // By IP alone: until the token verifies there is no address to count against.
     throttle(call.context, AuthFlow.VerifyOneTimeToken);
-    const result = (await refusedAs(next, BAD_SSO_TOKEN)) as { session: { token: string }; user: { id: string } };
-    return { token: result.session.token, userId: result.user.id };
+    try {
+      const result = (await next()) as { session: { token: string }; user: { id: string } };
+      return { token: result.session.token, userId: result.user.id };
+    } catch (error) {
+      if (error instanceof GraphQLError === false) {
+        throw error;
+      }
+    }
+    try {
+      return await call.context.auth.api.verifyOidcSignIn({ body: { token: String(call.body.token) } });
+    } catch (error) {
+      throw isAPIError(error) ? badInput(BAD_SSO_TOKEN) : error;
+    }
   },
 };
 
@@ -223,7 +241,9 @@ const linkSocialAccount: OperationOptions<Context> = {
   around: async (call, next) => {
     requireAuth(call.context);
     const provider = String(call.body.provider);
-    const isOffered = call.context.authHost.providers().some((offered) => offered.id === provider);
+    // Google and Facebook only: @better-auth/sso has no way to link a provider to a signed-in reader. An OIDC account
+    // is linked by signing in through it with the address the reader has (better-auth.ts).
+    const isOffered = call.context.auth.providers.some((offered) => offered.id === provider);
     if (isOffered === false) {
       throw badInput(`Signing in with ${provider} is not set up on this instance.`);
     }
@@ -253,7 +273,7 @@ function emailSignsIn(context: Context, emailVerified: boolean): boolean {
 
 /**
  * Disconnects a provider from the signed-in reader, unless it is their last way to sign in: no other provider this
- * instance offers is connected, and no email link would reach them.
+ * instance offers (Google, Facebook or an OIDC provider) is connected, and no email link would reach them.
  */
 const unlinkAccount: OperationOptions<Context> = {
   around: async (call, next) => {
@@ -267,7 +287,11 @@ const unlinkAccount: OperationOptions<Context> = {
     if (target === undefined) {
       throw notFound('That account is not connected.');
     }
-    const offered = new Set<string>(call.context.authHost.providers().map((provider) => provider.id));
+    const { providers: oidc } = await listOidcProviders(call.context);
+    const offered = new Set<string>([
+      ...call.context.auth.providers.map((provider) => provider.id),
+      ...oidc.map((provider) => provider.providerId),
+    ]);
     const otherWays = accounts.filter((account) => account.id !== target.id && offered.has(account.providerId));
     const isLastWay =
       offered.has(target.providerId) &&
@@ -295,7 +319,9 @@ const unlinkAccount: OperationOptions<Context> = {
  */
 export function applyBetterAuthExtension(schema: GraphQLSchema, db: DB): GraphQLSchema {
   // Described from an instance that always has the magic-link plugin, so the fields don't depend on SMTP_URL, and no
-  // provider, so describing it fetches nothing. Linking a provider is better-auth's core, there with or without one.
+  // Google or Facebook, so describing it fetches nothing. Linking a provider is better-auth's core, there with or
+  // without one. It leaves the environment's OIDC provider out entirely (no `pinned`), so it never touches that row,
+  // and building it reads nothing. A request's own instance is what is called.
   const describing = createAuth(db, { sendMagicLink: async () => {}, providers: [] });
   const built = betterAuthGraphQL<Context>(describing, {
     include: BETTER_AUTH_OPERATIONS,

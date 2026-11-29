@@ -1,6 +1,6 @@
 import type { DB } from '@cubicecho/ravocal-db';
 import express, { type Express } from 'express';
-import type { AuthHost } from '../auth/auth-host.ts';
+import type { Auth } from '../auth/better-auth.ts';
 import type { Mailer } from '../auth/email.ts';
 import { createRateLimiter, type RateLimiter } from '../auth/rate-limit.ts';
 import { trustProxy } from '../core/config.ts';
@@ -15,10 +15,10 @@ import { createStaticHandler } from './static.ts';
 export interface AppDeps {
   db: DB;
   /**
-   * Where each request's better-auth instance comes from: `createAuthHost(db)`, or `fixedAuthHost(auth)` in tests.
-   * /graphql serves its endpoints, and of its REST routes only a provider's callback is mounted (sso.ts).
+   * The better-auth instance, built once (index.ts). Tests pass one that captures links. /graphql serves its
+   * endpoints, and of its REST routes only a provider's start and callback are mounted (sso.ts).
    */
-  authHost: AuthHost;
+  auth: Auth;
   /**
    * Sign-in throttle. Tests pass a tighter one.
    * @defaultValue `createRateLimiter()`
@@ -39,11 +39,11 @@ export interface AppDeps {
  * @param deps - What the app talks to.
  * @returns The app, not listening.
  */
-export function createApp({ db, authHost, limiter = createRateLimiter(), mailer, staticDir }: AppDeps): Express {
+export function createApp({ db, auth, limiter = createRateLimiter(), mailer, staticDir }: AppDeps): Express {
   const app = express();
   // Which proxy hops may set X-Forwarded-For, and so what `ctx.ip` is. The sign-in throttle keys on it.
   app.set('trust proxy', trustProxy());
-  const graphql = createGraphQLHandler({ db, authHost, limiter, mailer });
+  const graphql = createGraphQLHandler({ db, auth, limiter, mailer });
 
   // Yoga reads a body Express already parsed, so this is where the size cap goes. Over it: 413.
   app.use(graphql.graphqlEndpoint, express.json({ limit: HTTP_DEFAULTS.bodyLimit }));
@@ -56,7 +56,7 @@ export function createApp({ db, authHost, limiter = createRateLimiter(), mailer,
     res.status(status).json(health);
   });
   // Before the static handler too, whose SPA fallback would answer both of its paths.
-  mountSso(app, authHost);
+  mountSso(app, auth);
   if (staticDir !== undefined) {
     app.use(createStaticHandler(staticDir));
   }

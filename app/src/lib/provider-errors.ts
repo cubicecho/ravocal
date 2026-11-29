@@ -1,12 +1,18 @@
 /**
  * What the reader is told when a sign-in with a provider, or connecting one in Settings, comes back with `?error=`.
- * The codes are better-auth's (its callback's) and the server's own (server/src/http/sso.ts).
+ * The codes are better-auth's (its callback's), @better-auth/sso's (an OIDC provider's) and the server's own
+ * (server/src/http/sso.ts).
  */
 
 /** The `?error=` codes a reader can be sent back with, by name. */
 export const ProviderError = {
   /** A Facebook sign-in whose address an account already has: Facebook's word on an address is not taken. */
   AccountNotLinked: 'account_not_linked',
+  /**
+   * The same refusal from an OIDC provider (@better-auth/sso's wording): it did not say it checked an address an
+   * account already has. An OIDC provider can't be connected in Settings, so the advice differs.
+   */
+  SsoAccountNotLinked: 'account not linked',
   /** The provider shared no email address. */
   EmailNotFound: 'email_not_found',
   /** The reader said no at the provider. */
@@ -36,6 +42,11 @@ const MESSAGES: ReadonlyMap<string, (provider: string) => string> = new Map<
     ProviderError.AccountNotLinked,
     (provider) =>
       `An account with that email address already exists. Sign in with your email, then connect ${provider} in Settings.`,
+  ],
+  [
+    ProviderError.SsoAccountNotLinked,
+    (provider) =>
+      `An account with that email address already exists, and ${provider} didn't confirm the address is yours. Sign in with your email instead.`,
   ],
   [
     ProviderError.EmailNotFound,
