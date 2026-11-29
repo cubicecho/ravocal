@@ -1,3 +1,18 @@
+# [2.0.0](https://github.com/cubicecho/ravocal/compare/v1.3.1...v2.0.0) (2026-11-29)
+
+* feat!: sign in through OIDC providers kept by the pairing plugin ([6d65e59](https://github.com/cubicecho/ravocal/commit/6d65e59f97c3d27c48b9731fb1ca7b36c626fe73))
+
+### BREAKING CHANGES
+
+* the environment's OIDC provider's redirect URI moves from
+  <SERVER_URL>/api/auth/callback/oidc to <SERVER_URL>/api/auth/sso/callback/oidc;
+  register the new one at the provider (the server logs it at boot under
+  [sso]). OIDC_ISSUER now requires OIDC_CLIENT_SECRET: public clients are not
+  supported, and preflight refuses to start without one. A paired public
+  client is dropped at boot and has to be paired again. The OIDC provider
+  leaves authConfig.providers for authConfig.ssoProviders, and the shapes of
+  ssoSetup, pairSso and unpairSso change as above.
+
 ## [1.3.1](https://github.com/cubicecho/ravocal/compare/v1.3.0...v1.3.1) (2026-11-18)
 
 ### Bug Fixes
