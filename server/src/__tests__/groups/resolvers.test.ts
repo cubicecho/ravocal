@@ -1,8 +1,8 @@
 import { groupMembers, timeBlocks, voteRankings, votes } from '@cubicecho/ravocal-db/schema';
+import { ErrorCode } from '@cubicecho/server-kit/graphql';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { GROUP_DEFAULTS } from '../../core/defaults.ts';
-import { ErrorCode } from '../../core/errors.ts';
 import {
   addMember,
   closeTestDb,

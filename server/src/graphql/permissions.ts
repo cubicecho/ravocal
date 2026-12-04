@@ -1,3 +1,4 @@
+import { forbidden, requireAuth, unauthenticated } from '@cubicecho/server-kit/graphql';
 import {
   type Action,
   Actions,
@@ -15,7 +16,6 @@ import { scopeArgs } from '@vantreeseba/graphql-casl/scoping';
 import type { GraphQLSchema } from 'graphql';
 import { BETTER_AUTH_OPERATIONS } from '../auth/endpoints.ts';
 import type { Context } from '../core/context.ts';
-import { forbidden, requireAuth, unauthenticated } from '../core/errors.ts';
 import { drizzleFilters } from './drizzle-filters.ts';
 import { objectType } from './object-type.ts';
 

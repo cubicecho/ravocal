@@ -1,73 +1,18 @@
 // Every value someone might tune, as plain data. Nothing here computes, reads the environment or imports.
 
-/** Settings for the HTTP door and the process behind it. */
-export interface HttpSettings {
+/**
+ * Where this server listens, and whom it believes. The body cap and the shutdown timings are the kit's `HTTP_DEFAULTS`.
+ */
+export interface ServerSettings {
   /** The port to listen on. `PORT` overrides it. The Vite dev server proxies /graphql to it. */
   port: number;
-  /** Largest JSON body /graphql accepts, as `express.json` reads it. Real operations are a few kB. */
-  bodyLimit: string;
-  /** How long shutdown lets open requests finish before it cuts them. */
-  drainSeconds: number;
-  /** How long shutdown may take in all before a hard exit. Keep it under Docker's 10 s. */
-  shutdownDeadlineSeconds: number;
   /** Express `trust proxy`: which hops may set X-Forwarded-For. False trusts none. `TRUST_PROXY` overrides it. */
   trustProxy: boolean | number | string;
 }
 
-export const HTTP_DEFAULTS: Readonly<HttpSettings> = Object.freeze({
+export const SERVER_DEFAULTS: Readonly<ServerSettings> = Object.freeze({
   port: 3001,
-  bodyLimit: '1mb',
-  drainSeconds: 5,
-  shutdownDeadlineSeconds: 8,
   trustProxy: false,
-});
-
-/** Bounds on one GraphQL operation. */
-export interface OperationLimitSettings {
-  /** Rows a list returns when the request names no `limit`: root lists and to-many relations alike. */
-  defaultPageSize: number;
-  /** The largest `limit` a request may ask for. A larger one is refused, never trimmed. */
-  maxPageSize: number;
-  /**
-   * Tokens per document, counted while it is parsed. graphql-js compares repeated fields pairwise, so ten thousand
-   * copies of one field (about 30 kB) cost seconds of CPU before depth or cost is checked. The app's largest
-   * operation is about 80 tokens and a full introspection query about 190.
-   */
-  maxTokens: number;
-  /** Deepest selection accepted. Inline fragments and fragment spreads count as a level each. */
-  maxDepth: number;
-  /** Aliases per operation. */
-  maxAliases: number;
-  /** Cost per operation. */
-  maxCost: number;
-  /** What a field costs when nothing prices it: the generated lists price themselves by their page size. */
-  defaultFieldCost: number;
-}
-
-export const OPERATION_LIMIT_DEFAULTS: Readonly<OperationLimitSettings> = Object.freeze({
-  defaultPageSize: 50,
-  maxPageSize: 500,
-  maxTokens: 1000,
-  maxDepth: 8,
-  maxAliases: 15,
-  maxCost: 10_000,
-  defaultFieldCost: 1,
-});
-
-/** The sign-in throttle. */
-export interface RateLimitSettings {
-  /** Attempts allowed per key inside one window. */
-  maxAttempts: number;
-  /** How long an attempt counts against its key. */
-  windowMinutes: number;
-  /** Past this many keys, a hit sweeps out the ones whose window has passed. */
-  sweepAtKeys: number;
-}
-
-export const RATE_LIMIT_DEFAULTS: Readonly<RateLimitSettings> = Object.freeze({
-  maxAttempts: 5,
-  windowMinutes: 15,
-  sweepAtKeys: 10_000,
 });
 
 /** Sign-in and credential settings. */

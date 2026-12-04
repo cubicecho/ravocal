@@ -155,7 +155,7 @@ so a new item's files join that override. App-specific components go in
 
 `/groups/$groupId` reads everything in one query, `GroupDetail`, and every change on the page refetches it by name
 (`refetchQueries: ['GroupDetail']`), except a rename, which Apollo's normalized cache shows at once. Each list in the
-query is priced by its page size (`OPERATION_LIMIT_DEFAULTS.maxCost`), which is why a block's owner is looked up in
+query is priced by its page size (the server kit's `OPERATION_LIMIT_DEFAULTS.maxCost`), which is why a block's owner is looked up in
 `members` rather than read per block. Owner-only controls (Settings, Invite, Start vote, Close vote, Remove, Cancel
 invite) are drawn only for the owner; the server refuses them anyway. The sections, in `components/domain/group/`:
 

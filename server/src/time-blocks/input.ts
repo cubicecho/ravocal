@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import { MS_PER_MINUTE } from '../core/consts.ts';
 import { SCHEDULE_DEFAULTS } from '../core/defaults.ts';
-import { MS_PER_MINUTE } from '../core/wire.ts';
 
 const { slotMinutes } = SCHEDULE_DEFAULTS;
 const SLOT_MS = slotMinutes * MS_PER_MINUTE;

@@ -1,6 +1,6 @@
 import { timeBlocks } from '@cubicecho/ravocal-db/schema';
+import { ErrorCode } from '@cubicecho/server-kit/graphql';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { ErrorCode } from '../../core/errors.ts';
 import {
   closeTestDb,
   createClient,

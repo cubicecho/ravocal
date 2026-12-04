@@ -1,8 +1,8 @@
 import type { DB } from '@cubicecho/ravocal-db';
 import { users } from '@cubicecho/ravocal-db/schema';
 import { and, eq, sql } from 'drizzle-orm';
+import { MS_PER_MINUTE } from '../core/consts.ts';
 import { AUTH_DEFAULTS } from '../core/defaults.ts';
-import { MS_PER_MINUTE } from '../core/wire.ts';
 
 // Who runs the instance. One thing needs it so far: changing how people sign in (mayChangeSignIn, which the pairing
 // plugin asks). Whoever sets an instance up is its first account, so that account becomes the admin, and nobody is

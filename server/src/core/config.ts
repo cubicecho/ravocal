@@ -2,7 +2,7 @@
 import { createRequire } from 'node:module';
 import { DATABASE_DEFAULTS } from '@cubicecho/ravocal-db/defaults';
 import { hostOf, isPrivateHost } from '@cubicecho/ravocal-db/ssl';
-import { AUTH_DEFAULTS, HTTP_DEFAULTS } from './defaults.ts';
+import { AUTH_DEFAULTS, SERVER_DEFAULTS } from './defaults.ts';
 
 const NODE_ENV_PRODUCTION = 'production';
 /** The TRUST_PROXY value that trusts no hop. */
@@ -61,9 +61,9 @@ function envFlag(value: string | undefined, fallback: boolean): boolean {
 /**
  * The port to listen on.
  *
- * @returns `PORT`, or `HTTP_DEFAULTS.port`.
+ * @returns `PORT`, or `SERVER_DEFAULTS.port`.
  */
-export const port = (): number => envNumber(process.env.PORT, HTTP_DEFAULTS.port);
+export const port = (): number => envNumber(process.env.PORT, SERVER_DEFAULTS.port);
 
 /**
  * Where people open the app. Sign-in and invite links are built from it.
@@ -106,13 +106,13 @@ export const dbConnectTimeoutMs = (): number =>
  * `ctx.ip` is read from `req.ip`. Never `true` on a port the internet reaches directly: any client could then
  * choose its own address.
  *
- * @returns `HTTP_DEFAULTS.trustProxy` when `TRUST_PROXY` is unset, false for "false", a hop count for digits,
+ * @returns `SERVER_DEFAULTS.trustProxy` when `TRUST_PROXY` is unset, false for "false", a hop count for digits,
  * otherwise the value as given ("loopback", an address list).
  */
 export const trustProxy = (): boolean | number | string => {
   const raw = (process.env.TRUST_PROXY ?? '').trim();
   if (raw === '') {
-    return HTTP_DEFAULTS.trustProxy;
+    return SERVER_DEFAULTS.trustProxy;
   }
   if (raw === TRUST_PROXY_OFF) {
     return false;

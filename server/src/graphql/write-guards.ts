@@ -1,7 +1,7 @@
 import type { DB } from '@cubicecho/ravocal-db';
 import { groupMembers } from '@cubicecho/ravocal-db/schema';
+import { badInput, notFound } from '@cubicecho/server-kit/graphql';
 import { and, eq, inArray } from 'drizzle-orm';
-import { badInput, notFound } from '../core/errors.ts';
 
 /** One written row: column values by TS key. */
 export type Row = Record<string, unknown>;

@@ -1,6 +1,5 @@
+import { parseOrThrow, requireAuth } from '@cubicecho/server-kit/graphql';
 import type { OnWriteConfig, WriteHookPayload } from '@vantreeseba/drizzle-graphql';
-import { requireAuth } from '../core/errors.ts';
-import { parseOrThrow } from '../core/validation.ts';
 import { assertMemberOfGroups, assertWritableColumns, writtenRows } from '../graphql/write-guards.ts';
 import { timeWindowSchema } from './input.ts';
 

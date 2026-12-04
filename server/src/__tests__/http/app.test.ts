@@ -3,14 +3,14 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
+import { ErrorCode, OPERATION_LIMIT_DEFAULTS } from '@cubicecho/server-kit/graphql';
+import { HttpStatus } from '@cubicecho/server-kit/http';
 import type { Express } from 'express';
 import { getIntrospectionQuery } from 'graphql';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Auth } from '../../auth/better-auth.ts';
 import { version } from '../../core/config.ts';
-import { OPERATION_LIMIT_DEFAULTS } from '../../core/defaults.ts';
-import { ErrorCode, errorMessage } from '../../core/errors.ts';
-import { HttpStatus } from '../../core/wire.ts';
 import { createApp } from '../../http/app.ts';
 import {
   closeTestDb,
@@ -33,6 +33,8 @@ const REPEATED_FIELDS = 10_000;
 const QUICK_REFUSAL_MS = 500;
 /** Where the app's GraphQL documents live, written as `graphql(\`…\`)`. */
 const APP_SOURCE = join(import.meta.dirname, '../../../../app/src');
+/** Postgres's SQLSTATE for a LIKE pattern that ends in its escape character. */
+const INVALID_ESCAPE_SEQUENCE = '22025';
 /** Past `HTTP_DEFAULTS.bodyLimit`, which is 1 MB. */
 const OVERSIZED_PADDING_BYTES = 1_100_000;
 /** What Yoga answers in place of an error it masks. */
@@ -67,26 +69,27 @@ function close(server: Server): Promise<void> {
 }
 
 /**
- * Builds a selection that is `levels` inline fragments deep. Each one is a level to the depth rule.
+ * Builds a query `levels` fields deep through real relations, `groups { members { group { members { … id } } } }`. Each
+ * list asks for one row, so the query is cheap however deep it is. Fragments do not count towards depth: the kit
+ * flattens them, so only fields do.
  *
- * @param levels - How many fragments to nest.
- * @returns The selection, ending in `magicLink`.
- */
-function nestedFragments(levels: number): string {
-  return levels === 0 ? 'magicLink' : `... on AuthConfig { ${nestedFragments(levels - 1)} }`;
-}
-
-/**
- * Builds a query priced at `1 + spreads * fields`: `authConfig`, holding a fragment of `fields` fields spread `spreads`
- * times.
- *
- * @param spreads - How many times the fragment is spread.
- * @param fields - How many `magicLink`s the fragment selects.
+ * @param levels - How many fields deep, counting `groups` and the `id` at the bottom.
  * @returns The query.
  */
-function pricedQuery(spreads: number, fields: number): string {
-  return `{ authConfig { ${'...Fields '.repeat(spreads)}} } fragment Fields on AuthConfig { ${'magicLink '.repeat(fields)}}`;
+function nestedRelations(levels: number): string {
+  const between = Array.from({ length: levels - 2 }, (_, level) =>
+    level % 2 === 0 ? 'members(limit: 1) {' : 'group {',
+  );
+  return `{ groups(limit: 1) { ${between.join(' ')} id ${'} '.repeat(levels - 2)}} }`;
 }
+
+/** A page this long of groups, each with a page this long of members, costs exactly `maxCost`. */
+const SIDE = Math.sqrt(OPERATION_LIMIT_DEFAULTS.maxCost);
+/**
+ * Costs exactly `maxCost`: a generated list costs its page size times what each row selects. Lists price
+ * themselves, so this selects three fields, far below the 10,000 selections past which a query is too big to price.
+ */
+const MAX_COST_QUERY = `{ groups(limit: ${SIDE}) { members(limit: ${SIDE}) { id } } }`;
 
 /**
  * Builds `{ authConfig { magicLink magicLink … } }` with `count` copies of `magicLink`, which is
@@ -163,14 +166,17 @@ describe('app over HTTP', () => {
       expect(await response.json()).toEqual({ ok: true, version: version() });
     });
 
-    it('answers 503 when the database is closed', async () => {
+    it('answers 503 when the database is closed, and logs why', async () => {
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
       const closedDb = await createTestDb();
       await closeTestDb(closedDb);
       const closed = await listen(createApp({ db: closedDb, auth: createTestAuth(closedDb).auth }));
       try {
         const response = await fetch(`${closed.base}/healthz`);
         expect(response.status).toBe(HttpStatus.ServiceUnavailable);
-        expect(await response.json()).toMatchObject({ ok: false, version: version(), error: expect.any(String) });
+        // Why is logged, never answered: anyone may ask, and a driver's error names hosts (#43).
+        expect(await response.json()).toEqual({ ok: false, version: version() });
+        expect(logged).toHaveBeenCalledWith('[health] Postgres did not answer:', expect.any(Error));
       } finally {
         await close(closed.server);
       }
@@ -194,7 +200,7 @@ describe('app over HTTP', () => {
     it('refuses a document one token past maxTokens', async () => {
       const body = await query(repeatedFields(maxTokens - TOKENS_AROUND_FIELDS + 1));
       expect(body.errors[0].extensions.code).toBe(ErrorCode.QueryTooComplex);
-      expect(body.errors[0].message).toBe(`Token limit of ${maxTokens} exceeded.`);
+      expect(body.errors[0].message).toBe(`A query may have at most ${maxTokens} tokens.`);
       expect(body.data).toBeUndefined();
     });
 
@@ -231,14 +237,14 @@ describe('app over HTTP', () => {
       }
     });
 
+    // Both are anonymous: the bounds run before any resolver, so one that passes them is refused as signed out.
     it('accepts a query exactly maxDepth deep', async () => {
-      // `authConfig` and `magicLink` are a level each, so maxDepth - 2 fragments between them make maxDepth.
-      const body = await query(`{ authConfig { ${nestedFragments(maxDepth - 2)} } }`);
-      expect(body.errors).toBeUndefined();
+      const body = await query(nestedRelations(maxDepth));
+      expect(body.errors[0].extensions.code).toBe(ErrorCode.Unauthenticated);
     });
 
     it('refuses a query one level deeper than maxDepth', async () => {
-      const body = await query(`{ authConfig { ${nestedFragments(maxDepth - 1)} } }`);
+      const body = await query(nestedRelations(maxDepth + 1));
       expect(body.errors[0].extensions.code).toBe(ErrorCode.QueryTooComplex);
       expect(body.data).toBeUndefined();
     });
@@ -256,12 +262,9 @@ describe('app over HTTP', () => {
       expect(body.data).toBeUndefined();
     });
 
-    // `authConfig` carries no cost hint, so it and each of its fields cost defaultFieldCost (1), and it with
-    // `spreads` copies of a fragment holding `fields` fields costs 1 + spreads * fields. Spreads, not ten thousand
-    // fields in a row: graphql-js compares repeated fields pairwise, which takes seconds at that size.
     it('accepts a query that costs exactly maxCost', async () => {
-      const body = await query(pricedQuery(99, 101));
-      expect(body.errors).toBeUndefined();
+      const body = await query(MAX_COST_QUERY);
+      expect(body.errors[0].extensions.code).toBe(ErrorCode.Unauthenticated);
     });
 
     it('prices a generated list by its page, through the permission layer', async () => {
@@ -272,9 +275,10 @@ describe('app over HTTP', () => {
     });
 
     it('refuses a query that costs one more than maxCost', async () => {
-      const body = await query(pricedQuery(100, 100));
+      // One more group, with its id, is one more.
+      const body = await query(MAX_COST_QUERY.replace(/ }$/, ' one: groups(limit: 1) { id } }'));
       expect(body.errors[0].extensions.code).toBe(ErrorCode.QueryTooComplex);
-      expect(body.errors[0].message).toContain(`Query cost ${maxCost + 1} exceeds ${maxCost}`);
+      expect(body.errors[0].message).toContain(`costs ${maxCost + 1}`);
       expect(body.data).toBeUndefined();
     });
   });
@@ -299,11 +303,12 @@ describe('app over HTTP', () => {
         authorization: `Bearer ${token}`,
       });
       expect(body.errors[0]).toMatchObject({ message: MASKED_MESSAGE, extensions: { code: INTERNAL_SERVER_ERROR } });
-      const [[tag, path, cause] = []] = logged.mock.calls;
-      expect(tag).toBe('[graphql]');
-      expect(path).toBe('groups');
-      // Drizzle's own message is the SQL; Postgres's reason is on its cause.
-      expect(errorMessage(cause)).toMatch(/LIKE pattern must not end with escape character/);
+      const [line = []] = logged.mock.calls;
+      expect(line[0]).toBe('[graphql]');
+      expect(line).toContain('groups');
+      // The line reaches past drizzle's error to the driver's, two wrappers down. A failed query is printed without its
+      // values, so Postgres's reason is named by its SQLSTATE: 22025, an invalid escape sequence.
+      expect(inspect(line)).toContain(`(${INVALID_ESCAPE_SEQUENCE})`);
     });
   });
 

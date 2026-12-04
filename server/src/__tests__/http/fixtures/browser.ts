@@ -1,5 +1,5 @@
+import { HttpStatus } from '@cubicecho/server-kit/http';
 import { expect } from 'vitest';
-import { HttpStatus } from '../../../core/wire.ts';
 
 // What a test playing the browser through a provider's sign-in needs: the cookies it carries, and where it is sent.
 

@@ -1,4 +1,5 @@
-import type { Context } from '../core/context.ts';
+// What every sign-in step passes to the kit's `throttle(ctx, flow, email?)` (`@cubicecho/server-kit/auth`), which
+// counts it by the caller's address and by the account.
 
 /**
  * The sign-in steps that are throttled. Each has its own budget. Pairing and unpairing the OIDC provider count too:
@@ -12,21 +13,3 @@ export const AuthFlow = {
   UnpairSso: 'unpair-sso',
 } as const;
 export type AuthFlow = (typeof AuthFlow)[keyof typeof AuthFlow];
-
-/**
- * Counts one sign-in attempt, and throws once the caller has made too many.
- *
- * Two keys, because each stops what the other cannot: the address stops one inbox being buried from many
- * machines, and the client's IP stops one machine walking through many addresses.
- *
- * @param context - The request's context, for its limiter and client IP.
- * @param flow - Which sign-in step this is.
- * @param [email] - The normalized address, when the step names one.
- */
-export function throttle(context: Context, flow: AuthFlow, email?: string): void {
-  const keys = [`${flow}:ip:${context.ip}`];
-  if (email !== undefined) {
-    keys.push(`${flow}:email:${email}`);
-  }
-  context.limiter.hit(...keys);
-}

@@ -1,8 +1,8 @@
 import { groupInvites, groups, timeBlocks, users } from '@cubicecho/ravocal-db/schema';
+import { ErrorCode, OPERATION_LIMIT_DEFAULTS } from '@cubicecho/server-kit/graphql';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { OPERATION_LIMIT_DEFAULTS, USER_DEFAULTS } from '../../core/defaults.ts';
-import { ErrorCode } from '../../core/errors.ts';
+import { USER_DEFAULTS } from '../../core/defaults.ts';
 import { createRankedCountLoader } from '../../votes/loaders.ts';
 import {
   addMember,

@@ -1,6 +1,6 @@
 import { z } from 'zod';
+import { PERCENT } from '../core/consts.ts';
 import { GROUP_DEFAULTS } from '../core/defaults.ts';
-import { PERCENT } from '../core/wire.ts';
 
 const { maxNameLength } = GROUP_DEFAULTS;
 const THRESHOLD_RANGE = `The overlap threshold must be a whole number from 0 to ${PERCENT}.`;

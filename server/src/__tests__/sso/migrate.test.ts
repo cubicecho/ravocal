@@ -1,10 +1,10 @@
 import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { oidcSettings, ssoProviders } from '@cubicecho/ravocal-db/schema';
+import { createRateLimiter } from '@cubicecho/server-kit/auth';
+import { HttpStatus } from '@cubicecho/server-kit/http';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRateLimiter } from '../../auth/rate-limit.ts';
-import { HttpStatus } from '../../core/wire.ts';
 import { createApp } from '../../http/app.ts';
 import { SSO_CALLBACK_PATH, ssoSignInUrl } from '../../http/sso.ts';
 import { movePairing, PairingMove } from '../../sso/migrate.ts';

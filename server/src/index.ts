@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closeDatabase, db } from '@cubicecho/ravocal-db';
 import { waitForDatabase } from '@cubicecho/ravocal-db/wait';
+import { errorMessage } from '@cubicecho/server-kit/graphql';
+import { stopOnSignals } from '@cubicecho/server-kit/http';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import { hasUsers } from './auth/admin.ts';
 import { type Auth, createAuth, sendsMagicLinks } from './auth/better-auth.ts';
@@ -17,9 +19,7 @@ import {
   secureLocalNet,
   serverUrl,
 } from './core/config.ts';
-import { errorMessage } from './core/errors.ts';
 import { createApp } from './http/app.ts';
-import { stopOnSignals } from './http/shutdown.ts';
 import { movePairing, PairingMove } from './sso/migrate.ts';
 
 /** Postgres's port, shown when DATABASE_URL names none. */

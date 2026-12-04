@@ -13,8 +13,8 @@ import {
   serverUrl,
   smtpConfigured,
 } from '../core/config.ts';
+import { SECONDS_PER_DAY, SECONDS_PER_MINUTE } from '../core/consts.ts';
 import { AUTH_DEFAULTS, type AuthSettings } from '../core/defaults.ts';
-import { SECONDS_PER_DAY, SECONDS_PER_MINUTE } from '../core/wire.ts';
 import { claimFirstAdmin, mayChangeSignIn, openSetupWindow } from './admin.ts';
 import { sendMagicLinkEmail } from './email.ts';
 import { PROVIDER_ENDPOINTS, type ProviderEndpoints, providersPlugin } from './providers.ts';

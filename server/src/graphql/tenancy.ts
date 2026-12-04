@@ -1,6 +1,6 @@
+import { requireAuth } from '@cubicecho/server-kit/graphql';
 import type { ContextValuesConfig, SchemaExclusions, SchemaFeatures, ScopeConfig } from '@vantreeseba/drizzle-graphql';
 import type { Context } from '../core/context.ts';
-import { requireAuth } from '../core/errors.ts';
 
 // Rows are shared by group membership, not owned by one user: a member reads everything in their groups. `scope` is
 // that lock, ANDed into every generated read, update and delete. Who may *change* a row they can read (the owner, or

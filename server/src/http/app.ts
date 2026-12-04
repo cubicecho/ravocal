@@ -1,15 +1,12 @@
 import type { DB } from '@cubicecho/ravocal-db';
+import { createRateLimiter, type RateLimiter } from '@cubicecho/server-kit/auth';
+import { checkHealth, createStaticHandler, HTTP_DEFAULTS, HttpStatus } from '@cubicecho/server-kit/http';
 import express, { type Express } from 'express';
 import type { Auth } from '../auth/better-auth.ts';
 import type { Mailer } from '../auth/email.ts';
-import { createRateLimiter, type RateLimiter } from '../auth/rate-limit.ts';
-import { trustProxy } from '../core/config.ts';
-import { HTTP_DEFAULTS } from '../core/defaults.ts';
-import { HttpStatus } from '../core/wire.ts';
+import { trustProxy, version } from '../core/config.ts';
 import { createGraphQLHandler } from '../graphql/handler.ts';
-import { checkHealth } from './health.ts';
 import { mountSso } from './sso.ts';
-import { createStaticHandler } from './static.ts';
 
 /** What the app talks to. Tests pass PGlite and a test auth. */
 export interface AppDeps {
@@ -51,7 +48,8 @@ export function createApp({ db, auth, limiter = createRateLimiter(), mailer, sta
   app.all(graphql.graphqlEndpoint, (req, res) => graphql(req, res));
   // Before the static handler, whose SPA fallback would answer 200 while the database is down.
   app.get('/healthz', async (_req, res) => {
-    const health = await checkHealth(db);
+    // It logs why Postgres did not answer, and never says it: anyone may ask, and a driver's error names hosts.
+    const health = await checkHealth(db, version());
     const status = health.ok ? HttpStatus.Ok : HttpStatus.ServiceUnavailable;
     res.status(status).json(health);
   });

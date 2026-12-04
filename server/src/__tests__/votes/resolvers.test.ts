@@ -1,9 +1,9 @@
 import { timeBlocks, voteSlots, votes } from '@cubicecho/ravocal-db/schema';
+import { ErrorCode } from '@cubicecho/server-kit/graphql';
 import { asc, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { MailMessage } from '../../auth/email.ts';
-import { ErrorCode } from '../../core/errors.ts';
-import { MS_PER_MINUTE } from '../../core/wire.ts';
+import { MS_PER_MINUTE } from '../../core/consts.ts';
 import {
   addMember,
   closeTestDb,

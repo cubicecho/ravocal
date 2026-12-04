@@ -1,7 +1,7 @@
 import type { DB } from '@cubicecho/ravocal-db';
+import type { RateLimiter } from '@cubicecho/server-kit/auth';
 import type { Auth } from '../auth/better-auth.ts';
 import type { Mailer } from '../auth/email.ts';
-import type { RateLimiter } from '../auth/rate-limit.ts';
 import type { Loaders } from '../graphql/loaders.ts';
 
 /** `Context.ip` when Express gave no address, as when a test calls `yoga.fetch`. */
