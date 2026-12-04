@@ -346,7 +346,7 @@ Hand-written resolvers don't inherit `scope`: they load their group through `gro
 ### Error handling
 
 - Yoga masks every error that isn't a `GraphQLError` as `Unexpected error.`, so a failure the client should read is thrown with a coded helper from `@cubicecho/server-kit/graphql` (or `refusal` in `server/src/core/errors.ts`, when it carries a `reason`). The app branches on the code (`app/src/lib/error-codes.ts`) and shows the message
-- Input is parsed with the kit's `parseOrThrow(schema, value)`, and every zod rule carries a sentence
+- Input is parsed with the kit's `parseOrThrow(schema, value)`, and every zod rule carries a sentence. The message names the field first (`name: …`) when the issue has a path, and `extensions.detail` lists every issue
 - Read a caught value with the kit's `errorMessage(error)`, never `(error as Error).message`
 - Never swallow errors silently
 - Always surface errors to the user or log them

@@ -177,7 +177,7 @@ if (args.userId === ownerId) {
 }
 ```
 
-Validate input with zod 4 at the resolver boundary, or in the table's `onWrite` hook for a generated write. Every rule carries a sentence the app can show:
+Validate input with zod 4 at the resolver boundary, or in the table's `onWrite` hook for a generated write. Every rule carries a sentence the app can show. The kit puts the field's path before it when there is one (`name: Keep the group name to 100 characters or fewer.`) and lists every issue in `extensions.detail`:
 
 ```typescript
 const input = parseOrThrow(createGroupInput, args);
