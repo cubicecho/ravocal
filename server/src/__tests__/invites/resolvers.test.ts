@@ -1,10 +1,10 @@
 import { groupInvites, groupMembers } from '@cubicecho/ravocal-db/schema';
+import { ErrorCode } from '@cubicecho/server-kit/graphql';
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { MailMessage } from '../../auth/email.ts';
+import { MS_PER_DAY } from '../../core/consts.ts';
 import { GROUP_DEFAULTS } from '../../core/defaults.ts';
-import { ErrorCode } from '../../core/errors.ts';
-import { MS_PER_DAY } from '../../core/wire.ts';
 import {
   addMember,
   closeTestDb,

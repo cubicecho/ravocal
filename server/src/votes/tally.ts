@@ -1,6 +1,6 @@
 import type { TimeBlock, VoteRanking, VoteSlot } from '@cubicecho/ravocal-db/schema';
+import { MS_PER_MINUTE, PERCENT } from '../core/consts.ts';
 import { SCHEDULE_DEFAULTS } from '../core/defaults.ts';
-import { MS_PER_MINUTE, PERCENT } from '../core/wire.ts';
 
 type Member = { userId: string };
 type SlotCandidate = { startsAt: Date; endsAt: Date; overlapCount: number };

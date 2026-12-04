@@ -1,7 +1,7 @@
+import { errorMessage } from '@cubicecho/server-kit/graphql';
 import nodemailer from 'nodemailer';
 import { smtpFrom, smtpUrl } from '../core/config.ts';
 import { AUTH_DEFAULTS } from '../core/defaults.ts';
-import { errorMessage } from '../core/errors.ts';
 import type { MagicLink } from './better-auth.ts';
 
 /** One outgoing email. The From address is always `smtpFrom()`. */

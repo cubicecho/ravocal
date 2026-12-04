@@ -1,6 +1,7 @@
 import type { Server } from 'node:http';
 import { relations } from '@cubicecho/ravocal-db/relations';
 import * as dbSchema from '@cubicecho/ravocal-db/schema';
+import { createRateLimiter, type RateLimiter } from '@cubicecho/server-kit/auth';
 import { PGlite } from '@electric-sql/pglite';
 import { getTableName, is, sql, Table } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/pglite';
@@ -8,7 +9,6 @@ import { type ExecutionResult, type GraphQLSchema, graphql } from 'graphql';
 import { inject } from 'vitest';
 import { type Auth, type AuthOptions, createAuth, type MagicLink } from '../auth/better-auth.ts';
 import type { MailMessage } from '../auth/email.ts';
-import { createRateLimiter, type RateLimiter } from '../auth/rate-limit.ts';
 import type { Context } from '../core/context.ts';
 import { createSchema } from '../graphql/build-schema.ts';
 import { createLoaders } from '../graphql/loaders.ts';

@@ -5,14 +5,16 @@ import {
   ProviderSource,
   type ProviderSummary,
 } from '@cubicecho/better-auth-oidc-pairing';
+import { throttle } from '@cubicecho/server-kit/auth';
+import { ErrorCode } from '@cubicecho/server-kit/graphql';
 import { isAPIError } from 'better-auth/api';
 import { extendSchema, type GraphQLSchema, parse } from 'graphql';
 import { hasUsers } from '../auth/admin.ts';
-import { AuthFlow, throttle } from '../auth/throttle.ts';
+import { AuthFlow } from '../auth/throttle.ts';
 import { isProduction, isPublicHttp, oidcRedirectUri } from '../core/config.ts';
 import type { Context } from '../core/context.ts';
 import { AUTH_DEFAULTS } from '../core/defaults.ts';
-import { ErrorCode, refusal } from '../core/errors.ts';
+import { refusal } from '../core/errors.ts';
 import { objectType } from '../graphql/object-type.ts';
 
 // Pairing the instance with OIDC providers from the app: paste the setup URL a provider gave you, and its button

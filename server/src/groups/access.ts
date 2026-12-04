@@ -1,6 +1,6 @@
 import { type Group, groupMembers, groups } from '@cubicecho/ravocal-db/schema';
+import { notFound } from '@cubicecho/server-kit/graphql';
 import { and, eq } from 'drizzle-orm';
-import { notFound } from '../core/errors.ts';
 import type { Executor } from '../graphql/write-guards.ts';
 
 // Hand-written resolvers don't inherit `scope`, so they load their group through these. Every refusal is the same

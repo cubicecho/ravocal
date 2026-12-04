@@ -1,10 +1,9 @@
 import type { DB } from '@cubicecho/ravocal-db';
+import { notFound, OPERATION_LIMIT_DEFAULTS } from '@cubicecho/server-kit/graphql';
 import { buildSchema, drizzleExtension, isDrizzleFieldExtension } from '@vantreeseba/drizzle-graphql';
 import type { GraphQLFieldResolver, GraphQLSchema } from 'graphql';
 import { applyBetterAuthExtension } from '../auth/endpoints.ts';
 import { applyAuthExtension } from '../auth/resolvers.ts';
-import { OPERATION_LIMIT_DEFAULTS } from '../core/defaults.ts';
-import { notFound } from '../core/errors.ts';
 import { groupWriteHooks } from '../groups/hooks.ts';
 import { applyGroupsExtension } from '../groups/resolvers.ts';
 import { applyInvitesExtension } from '../invites/resolvers.ts';

@@ -14,10 +14,10 @@ The repo follows the cubicecho skills (`cubicecho_typescript`, `cubicecho_backen
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Frontend | React 19, Vite, TanStack Router, Apollo Client                                                                                                                                                      |
 | UI       | Tailwind CSS 4, cubeui (shadcn registry), Radix UI                                                                                                                                                  |
-| API      | graphql-yoga 5 on Express 5, drizzle-graphql 19 (generated), graphql-casl                                                                                                                           |
+| API      | graphql-yoga 6 on Express 5, drizzle-graphql 19 (generated), graphql-casl, `@cubicecho/server-kit` (health, static files, shutdown, errors, limits, logger, sign-in throttle)                       |
 | Database | Drizzle ORM 1.0.0-rc.5 on Postgres (postgres-js)                                                                                                                                                    |
 | Auth     | better-auth: magic links, Google and Facebook (genericOAuth), OIDC providers (`@better-auth/sso` with `@cubicecho/better-auth-oidc-pairing`: the env's and any paired), bearer sessions in Postgres |
-| Testing  | Vitest 4, in-memory PGlite                                                                                                                                                                          |
+| Testing  | Vitest 5, in-memory PGlite                                                                                                                                                                          |
 | Linting  | Biome 2.5 (formatter + linter), TypeScript 7                                                                                                                                                        |
 | Runtime  | Node.js 26+, ESM, TypeScript run directly (no build)                                                                                                                                                |
 
@@ -65,17 +65,13 @@ ravocal/
 │       ├── core/            # What every folder reads, about no one concept
 │       │   ├── config.ts    # Typed getters over process.env (the only reader besides preflight and db)
 │       │   ├── defaults.ts  # Every tunable as <CONCEPT>_DEFAULTS groups
-│       │   ├── wire.ts      # HTTP statuses and unit conversions
-│       │   ├── errors.ts    # ErrorCode, badInput/notFound/forbidden/conflict/unauthenticated, requireAuth, errorMessage
-│       │   ├── validation.ts # parseOrThrow: a zod failure as BAD_USER_INPUT
+│       │   ├── consts.ts    # Unit conversions (HTTP statuses are the kit's HttpStatus)
+│       │   ├── errors.ts    # What the kit lacks: refusal (a code and a reason)
 │       │   ├── context.ts   # The Context interface
 │       │   └── preflight.ts # First import of index.ts: refuses a bad configuration
-│       ├── http/            # The Express app and the process around it
+│       ├── http/            # The Express app (health, the SPA and shutdown are the kit's)
 │       │   ├── app.ts       # createApp(deps): the app, no listen, no side effects
 │       │   ├── sso.ts       # mountSso: a provider sign-in's browser legs: /sso/:provider and /api/auth/callback/:provider (Google, Facebook), /api/auth/oidc-pairing/sign-in/:id and /api/auth/sso/callback/:id (OIDC)
-│       │   ├── health.ts    # checkHealth(db) for GET /healthz
-│       │   ├── static.ts    # The built SPA and its index.html fallback
-│       │   └── shutdown.ts  # stopOnSignals: drain, close, exit
 │       ├── auth/            # Who the caller is, and how they sign in
 │       │   ├── better-auth.ts # createAuth(db, opts): built once; the pairing plugin (pinned, canPair), the account-linking rules, sendsMagicLinks, sessionUserId; auth.providers, auth.setupWindow
 │       │   ├── admin.ts     # claimFirstAdmin (better-auth's user.create.after), isAdmin, hasUsers; openSetupWindow, mayChangeSignIn (who may pair)
@@ -83,8 +79,7 @@ ravocal/
 │       │   ├── unproven-access.ts # On an address's first proof: end the sessions and provider links it did not vouch for
 │       │   ├── endpoints.ts # applyBetterAuthExtension: better-auth's endpoints as GraphQL, with our arounds
 │       │   ├── resolvers.ts # applyAuthExtension: authConfig (with its providers)
-│       │   ├── throttle.ts  # AuthFlow, throttle(): what every sign-in step calls first
-│       │   ├── rate-limit.ts # createRateLimiter: the sign-in limiter (ctx.limiter)
+│       │   ├── throttle.ts  # AuthFlow: what every sign-in step passes to the kit's throttle()
 │       │   └── email.ts     # The mail transport (sendMail, sendEach, the Mailer on the context) and sendMagicLinkEmail
 │       ├── sso/             # The instance's OIDC providers, kept by @cubicecho/better-auth-oidc-pairing
 │       │   ├── migrate.ts   # movePairing: the boot move from oidc_settings to sso_providers (RFC 7592)
@@ -99,9 +94,7 @@ ravocal/
 │       │   ├── object-type.ts # objectType(): a type whose fields are about to get resolvers
 │       │   ├── write-schema.ts # Prints the served schema for codegen
 │       │   ├── handler.ts   # createGraphQLHandler (Yoga) and createContextFactory
-│       │   ├── loaders.ts   # createLoaders: one request's DataLoaders for hand-written fields on list items (ctx.loaders)
-│       │   ├── logger.ts    # graphqlLogger: [graphql]-tagged, logs masked errors' causes
-│       │   └── operation-limits.ts # Tokens, depth, aliases and cost, refused as QUERY_TOO_COMPLEX
+│       │   └── loaders.ts   # createLoaders: one request's DataLoaders for hand-written fields on list items (ctx.loaders)
 │       ├── groups/          # A group and its members: createGroup, removeMember, the update hook, access loaders
 │       ├── invites/         # Joining by link: inviteToGroup, acceptGroupInvite, cancelInvite, the invite email
 │       ├── time-blocks/     # Free time: the create and update hooks (membership, the UTC grid)
@@ -290,6 +283,7 @@ Run the smoke script against any instance: `.github/scripts/boot-smoke.sh http:/
 - `@/` path alias within `app/` (maps to `app/src/`)
 - In the server, tables and row types come from `@cubicecho/ravocal-db/schema`. Only `index.ts` imports the package root, which needs `DATABASE_URL` and connects to Postgres (`import type { DB }` from the root is fine anywhere)
 - Relative imports carry the real `.ts` / `.tsx` extension
+- What every cubicecho server shares comes from `@cubicecho/server-kit` (the `cubicecho-server-kit` skill), never a copy in Ravocal. Something the kit lacks is added to the kit; until a release has it, Ravocal keeps its own beside the kit's (today: `refusal`, until server-kit#23 is released)
 
 ### TypeScript
 
@@ -351,9 +345,9 @@ Hand-written resolvers don't inherit `scope`: they load their group through `gro
 
 ### Error handling
 
-- Yoga masks every error that isn't a `GraphQLError` as `Unexpected error.`, so a failure the client should read is thrown with a coded helper from `server/src/core/errors.ts`. The app branches on the code (`app/src/lib/error-codes.ts`) and shows the message
-- Input is parsed with `parseOrThrow(schema, value)` (`core/validation.ts`), and every zod rule carries a sentence
-- Read a caught value with `errorMessage(error)`, never `(error as Error).message`
+- Yoga masks every error that isn't a `GraphQLError` as `Unexpected error.`, so a failure the client should read is thrown with a coded helper from `@cubicecho/server-kit/graphql` (or `refusal` in `server/src/core/errors.ts`, when it carries a `reason`). The app branches on the code (`app/src/lib/error-codes.ts`) and shows the message
+- Input is parsed with the kit's `parseOrThrow(schema, value)`, and every zod rule carries a sentence
+- Read a caught value with the kit's `errorMessage(error)`, never `(error as Error).message`
 - Never swallow errors silently
 - Always surface errors to the user or log them
 - Log lines carry a `[subsystem]` tag: `[server]`, `[db]`, `[auth]`, `[graphql]`, `[preflight]`, `[email]`. Sign-in links and tokens are never logged
@@ -362,6 +356,7 @@ Hand-written resolvers don't inherit `scope`: they load their group through `gro
 ### Tunables
 
 - Every limit, lifetime, size and timeout is a member of a `<CONCEPT>_DEFAULTS` group in `server/src/core/defaults.ts` (`DATABASE_DEFAULTS` is in the db package), and tests read the group rather than repeat its numbers
+- The kit owns `HTTP_DEFAULTS`, `OPERATION_LIMIT_DEFAULTS` and `RATE_LIMIT_DEFAULTS` (`@cubicecho/server-kit`). Never copy one into `defaults.ts`: pass an override where the thing is built, from a group of Ravocal's own
 
 ### Testing
 

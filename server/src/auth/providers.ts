@@ -1,8 +1,8 @@
+import { errorMessage } from '@cubicecho/server-kit/graphql';
 import { getOAuthState } from 'better-auth/api';
 import { type GenericOAuthConfig, genericOAuth } from 'better-auth/plugins';
 import { type ProviderConfig, ProviderId } from '../core/config.ts';
 import type { AuthSettings } from '../core/defaults.ts';
-import { errorMessage } from '../core/errors.ts';
 
 // Google and Facebook through better-auth's generic OAuth plugin rather than its built-in social providers, whose
 // endpoints are fixed: here each provider's endpoints are an argument, so the tests run the whole sign-in against a

@@ -1,8 +1,8 @@
 import { users, verifications } from '@cubicecho/ravocal-db/schema';
+import { createRateLimiter } from '@cubicecho/server-kit/auth';
+import { ErrorCode } from '@cubicecho/server-kit/graphql';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Auth, MAGIC_LINK_PATH, type MagicLink, sessionUserId } from '../../auth/better-auth.ts';
-import { createRateLimiter } from '../../auth/rate-limit.ts';
-import { ErrorCode } from '../../core/errors.ts';
 import { createContextFactory } from '../../graphql/handler.ts';
 import {
   bearer,

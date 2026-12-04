@@ -1,3 +1,4 @@
+import { HttpStatus } from '@cubicecho/server-kit/http';
 import type { Express, Request, Response } from 'express';
 import { type Auth, LOGIN_PATH, nonSessionCookies, SIGNED_IN_PATH } from '../auth/better-auth.ts';
 import {
@@ -8,7 +9,6 @@ import {
   SSO_CALLBACK_PATH,
   serverUrl,
 } from '../core/config.ts';
-import { HttpStatus } from '../core/wire.ts';
 
 // The two legs of a provider's sign-in that cannot be GraphQL, because the browser has to be sent somewhere: out to
 // the provider, and back from it. This file only carries them over HTTP. There are two kinds of provider, side by side:

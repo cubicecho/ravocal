@@ -1,8 +1,8 @@
 import type { DB } from '@cubicecho/ravocal-db';
 import { groupMembers, voteRankings, votes } from '@cubicecho/ravocal-db/schema';
+import { requireAuth } from '@cubicecho/server-kit/graphql';
 import DataLoader from 'dataloader';
 import { and, countDistinct, eq, inArray } from 'drizzle-orm';
-import { requireAuth } from '../core/errors.ts';
 
 /**
  * Counts, per vote, the people with a ballot in it, for the votes of the caller's own groups.

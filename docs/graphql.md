@@ -130,7 +130,7 @@ These fields are better-auth's endpoints, served by `@cubicecho/graphql-better-a
 | `revokeSession(token)`, `revokeSessions`, `revokeOtherSessions`               | mutation | yes        | End one, all, or all but this one                                                                                                                                                                                                                                                          |
 | `linkSocialAccount(provider)`, `listUserAccounts`, `unlinkAccount(accountId)` |          | yes        | Connecting Google or Facebook in Settings (an OIDC provider is connected by signing in through it), listing, and disconnecting any of them                                                                                                                                                 |
 
-`signInMagicLink`, `magicLinkVerify` and `verifyOneTimeToken` are rate limited by `ctx.limiter` (`RATE_LIMIT_DEFAULTS`: 5 in 15 minutes): by client address, and the first by email too. Past the budget they are refused as `TOO_MANY_REQUESTS`, with `extensions.retryAfter` in seconds.
+`signInMagicLink`, `magicLinkVerify` and `verifyOneTimeToken` are rate limited by `ctx.limiter` (the kit's `RATE_LIMIT_DEFAULTS`: 5 in 15 minutes): by client address, and the first by email too. Past the budget they are refused as `TOO_MANY_REQUESTS`, with `extensions.retryAfter` in seconds.
 
 ## Codegen
 
