@@ -6,7 +6,7 @@ import {
   type ProviderSummary,
 } from '@cubicecho/better-auth-oidc-pairing';
 import { throttle } from '@cubicecho/server-kit/auth';
-import { ErrorCode } from '@cubicecho/server-kit/graphql';
+import { codedError, ErrorCode } from '@cubicecho/server-kit/graphql';
 import { isAPIError } from 'better-auth/api';
 import { extendSchema, type GraphQLSchema, parse } from 'graphql';
 import { hasUsers } from '../auth/admin.ts';
@@ -14,7 +14,6 @@ import { AuthFlow } from '../auth/throttle.ts';
 import { isProduction, isPublicHttp, oidcRedirectUri } from '../core/config.ts';
 import type { Context } from '../core/context.ts';
 import { AUTH_DEFAULTS } from '../core/defaults.ts';
-import { refusal } from '../core/errors.ts';
 import { objectType } from '../graphql/object-type.ts';
 
 // Pairing the instance with OIDC providers from the app: paste the setup URL a provider gave you, and its button
@@ -147,7 +146,7 @@ function refuseCleartext(setupUrl: string): void {
   const url = URL.parse(setupUrl);
   const isCleartext = url !== null && url.protocol === 'http:' && isProduction() && isPublicHttp(url.toString());
   if (isCleartext) {
-    throw refusal(CLEARTEXT, ErrorCode.BadUserInput, { reason: PairingFailure.BadUrl });
+    throw codedError(ErrorCode.BadUserInput, CLEARTEXT, { reason: PairingFailure.BadUrl });
   }
 }
 
@@ -200,20 +199,20 @@ async function pairingError(ctx: Context, error: unknown): Promise<unknown> {
   if (reason === OidcPairingErrorCode.NotAllowed) {
     // With no accounts, the only caller turned away is one who came after the window closed.
     return (await hasUsers(ctx.db))
-      ? refusal(ADMIN_ONLY, ErrorCode.Forbidden, { reason })
-      : refusal(WINDOW_CLOSED, ErrorCode.Forbidden, { reason: SETUP_WINDOW_CLOSED });
+      ? codedError(ErrorCode.Forbidden, ADMIN_ONLY, { reason })
+      : codedError(ErrorCode.Forbidden, WINDOW_CLOSED, { reason: SETUP_WINDOW_CLOSED });
   }
   const code = reason === undefined ? undefined : REFUSAL_CODES[reason];
   if (code !== undefined) {
-    return refusal(message, code, { reason });
+    return codedError(code, message, { reason });
   }
   const isRateLimited = reason === PairingFailure.RateLimited;
   if (isRateLimited) {
-    return refusal(message, ErrorCode.TooManyRequests, { reason });
+    return codedError(ErrorCode.TooManyRequests, message, { reason });
   }
   // Every other refusal (a pairing failure, or what was sent) is the caller's to fix.
   const isPairingFailure = reason !== undefined && PAIRING_FAILURES.includes(reason);
-  return refusal(message, ErrorCode.BadUserInput, isPairingFailure ? { reason } : {});
+  return codedError(ErrorCode.BadUserInput, message, isPairingFailure ? { reason } : {});
 }
 
 /**

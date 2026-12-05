@@ -75,14 +75,14 @@ describe('groups', () => {
     it('refuses a threshold over 100 with a sentence', async () => {
       const { message, code } = await owner.expectError(CREATE, { name: 'Climbers', overlapThreshold: 150 });
       expect(code).toBe(ErrorCode.BadUserInput);
-      expect(message).toBe('The overlap threshold must be a whole number from 0 to 100.');
+      expect(message).toBe('overlapThreshold: The overlap threshold must be a whole number from 0 to 100.');
     });
 
     it('refuses a name past the length limit, and a blank one', async () => {
       const name = 'x'.repeat(GROUP_DEFAULTS.maxNameLength + 1);
       const { message, code } = await owner.expectError(CREATE, { name });
       expect(code).toBe(ErrorCode.BadUserInput);
-      expect(message).toBe(`Keep the group name to ${GROUP_DEFAULTS.maxNameLength} characters or fewer.`);
+      expect(message).toBe(`name: Keep the group name to ${GROUP_DEFAULTS.maxNameLength} characters or fewer.`);
       expect((await owner.expectError(CREATE, { name: '   ' })).code).toBe(ErrorCode.BadUserInput);
     });
 

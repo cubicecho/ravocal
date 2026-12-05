@@ -66,7 +66,6 @@ ravocal/
 │       │   ├── config.ts    # Typed getters over process.env (the only reader besides preflight and db)
 │       │   ├── defaults.ts  # Every tunable as <CONCEPT>_DEFAULTS groups
 │       │   ├── consts.ts    # Unit conversions (HTTP statuses are the kit's HttpStatus)
-│       │   ├── errors.ts    # What the kit lacks: refusal (a code and a reason)
 │       │   ├── context.ts   # The Context interface
 │       │   └── preflight.ts # First import of index.ts: refuses a bad configuration
 │       ├── http/            # The Express app (health, the SPA and shutdown are the kit's)
@@ -283,7 +282,7 @@ Run the smoke script against any instance: `.github/scripts/boot-smoke.sh http:/
 - `@/` path alias within `app/` (maps to `app/src/`)
 - In the server, tables and row types come from `@cubicecho/ravocal-db/schema`. Only `index.ts` imports the package root, which needs `DATABASE_URL` and connects to Postgres (`import type { DB }` from the root is fine anywhere)
 - Relative imports carry the real `.ts` / `.tsx` extension
-- What every cubicecho server shares comes from `@cubicecho/server-kit` (the `cubicecho-server-kit` skill), never a copy in Ravocal. Something the kit lacks is added to the kit; until a release has it, Ravocal keeps its own beside the kit's (today: `refusal`, until server-kit#23 is released)
+- What every cubicecho server shares comes from `@cubicecho/server-kit` (the `cubicecho-server-kit` skill), never a copy in Ravocal. Something the kit lacks is added to the kit; until a release has it, Ravocal keeps its own beside the kit's
 
 ### TypeScript
 
@@ -345,8 +344,8 @@ Hand-written resolvers don't inherit `scope`: they load their group through `gro
 
 ### Error handling
 
-- Yoga masks every error that isn't a `GraphQLError` as `Unexpected error.`, so a failure the client should read is thrown with a coded helper from `@cubicecho/server-kit/graphql` (or `refusal` in `server/src/core/errors.ts`, when it carries a `reason`). The app branches on the code (`app/src/lib/error-codes.ts`) and shows the message
-- Input is parsed with the kit's `parseOrThrow(schema, value)`, and every zod rule carries a sentence
+- Yoga masks every error that isn't a `GraphQLError` as `Unexpected error.`, so a failure the client should read is thrown with a coded helper from `@cubicecho/server-kit/graphql` (or the kit's `codedError(code, message, { reason })`, when it carries a `reason`). The app branches on the code (`app/src/lib/error-codes.ts`) and shows the message
+- Input is parsed with the kit's `parseOrThrow(schema, value)`, and every zod rule carries a sentence. The message names the field first (`name: …`) when the issue has a path, and `extensions.detail` lists every issue
 - Read a caught value with the kit's `errorMessage(error)`, never `(error as Error).message`
 - Never swallow errors silently
 - Always surface errors to the user or log them

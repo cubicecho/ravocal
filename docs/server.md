@@ -2,7 +2,7 @@
 
 graphql-yoga 6 on Express 5, running TypeScript directly (Node 26 strips types without a flag). There is no build step: the container runs `node server/src/index.ts` too.
 
-What every cubicecho server shares comes from `@cubicecho/server-kit` (the `cubicecho-server-kit` skill; its API is in `node_modules/@cubicecho/server-kit/_agents/docs/`): from `/http`, `checkHealth`, `createStaticHandler`, `stopOnSignals`, `HttpStatus` and `HTTP_DEFAULTS`; from `/graphql`, `graphqlLogger`, `REQUEST_ID`, `useOperationLimits`, `ErrorCode` and the coded errors, `requireAuth`, `parseOrThrow` and `errorMessage`; from `/auth`, `createRateLimiter` and `throttle`. Ravocal never copies one of them: what the kit lacks is added to the kit. Sign-in (`authPreset`, `signInPlugins`) and boot (`prepareDatabase`, `id()`) are still Ravocal's own, until #45 and #46.
+What every cubicecho server shares comes from `@cubicecho/server-kit` (the `cubicecho-server-kit` skill; its API is in `node_modules/@cubicecho/server-kit/_agents/docs/`): from `/http`, `checkHealth`, `createStaticHandler`, `stopOnSignals`, `HttpStatus` and `HTTP_DEFAULTS`; from `/graphql`, `graphqlLogger`, `REQUEST_ID`, `useOperationLimits`, `ErrorCode` and the coded errors (`codedError` for one with a `reason`), `requireAuth`, `parseOrThrow` and `errorMessage`; from `/auth`, `createRateLimiter` and `throttle`. Ravocal never copies one of them: what the kit lacks is added to the kit. Sign-in (`authPreset`, `signInPlugins`) and boot (`prepareDatabase`, `id()`) are still Ravocal's own, until #45 and #46.
 
 ## Folders
 
@@ -24,7 +24,6 @@ What every cubicecho server shares comes from `@cubicecho/server-kit` (the `cubi
 | `core/config.ts`             | Typed getters over `process.env`. No other module reads the environment, except preflight and the db package                                                                                                                                                                                                                                                                                                                               |
 | `core/defaults.ts`           | Every tunable value of Ravocal's own as `<CONCEPT>_DEFAULTS` groups: `SERVER_DEFAULTS`, `AUTH_DEFAULTS`, `USER_DEFAULTS`, `GROUP_DEFAULTS`, `SCHEDULE_DEFAULTS`. The kit owns `HTTP_DEFAULTS`, `OPERATION_LIMIT_DEFAULTS` and `RATE_LIMIT_DEFAULTS`, overridden where each is built                                                                                                                                                        |
 | `core/consts.ts`             | The unit conversions (`MS_PER_MINUTE`, `SECONDS_PER_DAY`, `PERCENT`, …). `HttpStatus` is the kit's                                                                                                                                                                                                                                                                                                                                         |
-| `core/errors.ts`             | What the kit's `/graphql` lacks: `refusal(message, code, extensions)`, a coded error with a `reason` (server-kit#23). `ErrorCode`, the helpers, `requireAuth`, `parseOrThrow` and `errorMessage` are the kit's                                                                                                                                                                                                                             |
 | `core/context.ts`            | The `Context` interface                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `core/preflight.ts`          | The first import of index.ts: refuses a bad configuration with a sentence                                                                                                                                                                                                                                                                                                                                                                  |
 | `http/app.ts`                | `createApp({ db, auth, limiter?, mailer?, staticDir? })`: the Express app, with no listen and no side effects                                                                                                                                                                                                                                                                                                                              |
@@ -149,7 +148,7 @@ Auth: `Authorization: Bearer <token>` → `sessionUserId(auth, headers)` (`auth/
 
 ## Errors
 
-Yoga masks every error that is not a `GraphQLError` as `Unexpected error.` (`INTERNAL_SERVER_ERROR`) and logs the original, with its cause, under `[graphql]`. So every failure a client should read is thrown with one of the kit's helpers (`@cubicecho/server-kit/graphql`), which set `extensions.code`, or with `refusal` (`core/errors.ts`) when it carries a `reason` too:
+Yoga masks every error that is not a `GraphQLError` as `Unexpected error.` (`INTERNAL_SERVER_ERROR`) and logs the original, with its cause, under `[graphql]`. So every failure a client should read is thrown with one of the kit's helpers (`@cubicecho/server-kit/graphql`), which set `extensions.code`, or with its `codedError(code, message, { reason })` when it carries a `reason` too:
 
 | Code                | Helper                                                     | When                                                                                                                                                                                              |
 | ------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -177,7 +176,7 @@ if (args.userId === ownerId) {
 }
 ```
 
-Validate input with zod 4 at the resolver boundary, or in the table's `onWrite` hook for a generated write. Every rule carries a sentence the app can show:
+Validate input with zod 4 at the resolver boundary, or in the table's `onWrite` hook for a generated write. Every rule carries a sentence the app can show. The kit puts the field's path before it when there is one (`name: Keep the group name to 100 characters or fewer.`) and lists every issue in `extensions.detail`:
 
 ```typescript
 const input = parseOrThrow(createGroupInput, args);
