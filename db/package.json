@@ -21,10 +21,10 @@
   },
   "dependencies": {
     "drizzle-orm": "1.0.0-rc.5",
-    "postgres": "^4.2.0"
+    "postgres": "^4.3.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.12",
     "drizzle-kit": "1.0.0-rc.5",
     "typescript": "^7.0.2"
   }
